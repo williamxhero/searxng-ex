@@ -217,7 +217,7 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
         self.payload[DIST_INFO + "/entry_points.txt"] = entry_points
         self._write_wheel()
         self._write_installed()
-        self.scripts.mkdir()
+        self.scripts.mkdir(exist_ok=True)
         launcher = self.launcher
         # Actual Linux pip/distlib launcher shape, not imported or executed.
         launcher.write_text(
@@ -254,7 +254,7 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
         self.scripts.mkdir()
         interpreter = self.scripts / "python"
         interpreter.symlink_to(Path(sys.executable).resolve())
-        with patch.object(sys, "executable", str(interpreter)), patch.object(Path, "mkdir"):
+        with patch.object(sys, "executable", str(interpreter)):
             manifest = self._console_manifest()
             with patch.object(sysconfig, "get_path", return_value=str(self.directory / "base-bin")), patch.object(
                 sys, "prefix", sys.base_prefix
