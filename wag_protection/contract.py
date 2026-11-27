@@ -371,6 +371,21 @@ def _safe_dependency_path(name):
     return path
 
 
+def _installed_path(distribution, name=''):
+    """Canonical installed location, even for a relative ``''`` sys.path entry.
+
+    importlib.metadata reports locations relative to the sys.path entry it
+    found the distribution through. A ``-S`` child started inside the
+    installation root has the relative ``''`` entry, so those locations are
+    not absolute and resolve against the current directory exactly as the
+    metadata read that produced them did.
+    """
+    path = Path(distribution.locate_file(name))
+    if not path.is_absolute():
+        path = Path(os.getcwd()) / path
+    return canonical_path(path)
+
+
 def _wheel_payload(path):
     if path.stat().st_size > 64 * 1024 * 1024:
         raise ValueError('wheel too large')
@@ -401,6 +416,24 @@ def _wheel_payload(path):
     return payload
 
 
+def _installed_scripts_root():
+    """Directory the installer used for console launchers of this interpreter.
+
+    CPython resolves a virtual environment prefix from ``site``; with ``-S``
+    that resolution is skipped, so ``sys.prefix`` falls back to the base
+    interpreter and sysconfig would report the base scripts directory while
+    pip still wrote the reviewed launcher next to the running interpreter.
+    Repair only that observable case from the interpreter path itself; every
+    other environment keeps the sysconfig answer.
+    """
+    executable = Path(sys.executable)
+    if sys.prefix == sys.base_prefix and executable.parent.name == 'bin':
+        environment = executable.parent.parent
+        if (environment / 'pyvenv.cfg').is_file():
+            return canonical_path(executable.parent)
+    return canonical_path(sysconfig.get_path('scripts'))
+
+
 def _wheel_console_launchers(wheel_payload, distribution):
     metadata_name = next(name for name in wheel_payload if name.endswith('.dist-info/METADATA'))
     entry_name = str(Path(metadata_name).with_name('entry_points.txt'))
@@ -419,8 +452,8 @@ def _wheel_console_launchers(wheel_payload, distribution):
     declarations = dict(parser.items('console_scripts', raw=True))
     if not declarations:
         return {}
-    scripts = canonical_path(sysconfig.get_path('scripts'))
-    root = canonical_path(distribution.locate_file(''))
+    scripts = _installed_scripts_root()
+    root = _installed_path(distribution)
     python = sys.executable
     if (not Path(python).is_absolute() or str(Path(python)) != python
             or any(char.isspace() for char in python)):
@@ -459,7 +492,7 @@ def _installed_payload(distribution, launchers):
     record = distribution.read_text('RECORD')
     if not record:
         raise ValueError('missing installed record')
-    root = canonical_path(distribution.locate_file(''))
+    root = _installed_path(distribution)
     payload = {}
     for row in csv.reader(io.StringIO(record)):
         if len(row) != 3:
@@ -564,7 +597,7 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
                 # Only explicitly approved installed bytes may differ from the
                 # wheel (RECORD, installer metadata, bytecode, etc.). Never infer
                 # approval from a filename suffix or the installer's own hashes.
-                path = canonical_path(installed_distribution.locate_file(payload_name))
+                path = _installed_path(installed_distribution, payload_name)
                 relative = str(path.relative_to(module_root))
                 if files.get(relative) != digest:
                     raise ValueError('unapproved installation output')

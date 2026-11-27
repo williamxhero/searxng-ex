@@ -244,6 +244,40 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
         with patch.object(sysconfig, "get_path", return_value=str(self.scripts)):
             self.assertEqual(self._validate(manifest), manifest)
 
+    def test_production_accepts_console_launcher_without_site_prefix(self):
+        # CPython resolves a virtual environment prefix from ``site``; with
+        # ``-S`` that step is skipped, so sysconfig reports the base
+        # interpreter's scripts directory while pip still wrote the reviewed
+        # launcher next to the running interpreter. The same approved bytes
+        # must match, not a different fallback location.
+        (self.directory / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+        self.scripts.mkdir()
+        interpreter = self.scripts / "python"
+        interpreter.symlink_to(Path(sys.executable).resolve())
+        with patch.object(sys, "executable", str(interpreter)), patch.object(Path, "mkdir"):
+            manifest = self._console_manifest()
+            with patch.object(sysconfig, "get_path", return_value=str(self.directory / "base-bin")), patch.object(
+                sys, "prefix", sys.base_prefix
+            ):
+                self.assertEqual(self._validate(manifest), manifest)
+
+    def test_production_accepts_relative_installed_location_without_site(self):
+        # importlib.metadata reports locations relative to the ``''`` sys.path
+        # entry; a ``-S`` child started inside the installation root sees that
+        # relative entry, so the same installed files must still be identified.
+        manifest = self._console_manifest()
+        previous = os.getcwd()
+        os.chdir(self.site)
+        self.addCleanup(os.chdir, previous)
+        relative = importlib.metadata.PathDistribution(Path(DIST_INFO))
+        patched = importlib.metadata.distribution
+        with patch.object(
+            importlib.metadata,
+            "distribution",
+            side_effect=lambda name: relative if name == DIST_NAME else patched(name),
+        ), patch.object(sysconfig, "get_path", return_value=str(self.scripts)):
+            self.assertEqual(self._validate(manifest), manifest)
+
     def test_production_accepts_console_launcher_with_empty_defaults(self):
         manifest = self._console_manifest(
             b"[DEFAULT]\n\n[console_scripts]\nfixture-cli = wag_provenance_fixture:main\n"
