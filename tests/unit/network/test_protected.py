@@ -854,7 +854,7 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
 
         summary = search.outbound_protection
         self.assertEqual(summary['status'], 'refused')
-        ref, = summary['engines']
+        (ref,) = summary['engines']
         self.assertEqual(ref['reason'], 'route_unsupported')
         self.assertEqual((self.tls_server.accepts, self.tls_server.headers, len(self.client_sockets)), (0, 0, 0))
 

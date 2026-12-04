@@ -576,12 +576,10 @@ def _initialize(settings_engines, settings_outgoing):
     # define networks from engines.[i].network (except references)
     for engine_name, engine, network in iter_networks():
         if network is None:
-            network = {}
-            for attribute_name, attribute_value in default_params.items():
-                if hasattr(engine, attribute_name):
-                    network[attribute_name] = getattr(engine, attribute_name)
-                else:
-                    network[attribute_name] = attribute_value
+            network = {
+                attribute_name: getattr(engine, attribute_name, attribute_value)
+                for attribute_name, attribute_value in default_params.items()
+            }
             new_networks[engine_name] = new_network(network, logger_name=engine_name)
         elif isinstance(network, dict):
             new_networks[engine_name] = new_network(network, logger_name=engine_name)
@@ -595,9 +593,7 @@ def _initialize(settings_engines, settings_outgoing):
     # same parameters than the default network, but HTTP/2 is disabled.
     # It decreases the CPU load average, and the total time is more or less the same
     if 'image_proxy' not in new_networks:
-        image_proxy_params = default_params.copy()
-        image_proxy_params['enable_http2'] = False
-        new_networks['image_proxy'] = new_network(image_proxy_params, logger_name='image_proxy')
+        new_networks['image_proxy'] = new_network({'enable_http2': False}, logger_name='image_proxy')
 
     if protection_enabled:
         _run_network_lifecycle(_preflight_network_generation(new_networks.values()))

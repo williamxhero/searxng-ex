@@ -11,13 +11,15 @@ from searx.data import tracker_patterns
 
 
 class TrackerPatternsTest(TestCase):
+    """Cover tracker rules startup in both protection modes."""
+
     def setUp(self):
         self.cache = Mock()
         self.cache.properties.return_value = None
         with patch.object(tracker_patterns, 'get_cache', return_value=self.cache):
             self.rules = tracker_patterns.TrackerPatternsDB()
 
-    def test_protected_startup_uses_cached_rules_without_fetching_or_marking_loaded(self):
+    def test_protected_startup_cache(self):
         self.cache.pairs.return_value = [(r'^https://fixture\.invalid/', ([], [r'^tracker$']))]
         with (
             patch.dict(settings['outgoing'], {'wag_protection': {'enabled': True}}),
@@ -32,7 +34,7 @@ class TrackerPatternsTest(TestCase):
         self.cache.properties.set.assert_not_called()
         self.cache.setmany.assert_not_called()
 
-    def test_unprotected_cold_cache_still_fetches_rules(self):
+    def test_default_tracker_fetch(self):
         response = httpx.Response(200, json={'providers': {}})
         with (
             patch.dict(settings['outgoing'], {'wag_protection': {'enabled': False}}),
