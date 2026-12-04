@@ -831,6 +831,33 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             'admitted',
         )
 
+    def test_native_search_refuses_unvalidated_tls_override_before_connect(self):
+        from flask import Flask
+        from searx.search.models import EngineRef
+        from searx.search.processors import PROCESSORS
+
+        search, _, _ = self.native_search_fixture()
+        search.search_query.engineref_list = [EngineRef('quark', 'general')]
+        engine = PROCESSORS['quark'].engine
+        request = engine.request
+
+        def change_verify(query, params):
+            built = request(query, params)
+            built['verify'] = False
+            return built
+
+        with (
+            patch.object(engine, 'request', change_verify),
+            Flask('protected-mount-preflight').test_request_context('/search'),
+        ):
+            search.search()
+
+        summary = search.outbound_protection
+        self.assertEqual(summary['status'], 'refused')
+        ref, = summary['engines']
+        self.assertEqual(ref['reason'], 'route_unsupported')
+        self.assertEqual((self.tls_server.accepts, self.tls_server.headers, len(self.client_sockets)), (0, 0, 0))
+
     def test_native_search_two_engines_same_query_complete_nonempty(self):
         import sqlite3
         from flask import Flask

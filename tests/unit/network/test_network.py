@@ -4,13 +4,16 @@
 import asyncio
 import copy
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 from mock import patch
 
 from searx import settings
 from searx.network.network import Network, NETWORKS
-from searx.network.network import initialize
+from searx.network.client import get_loop, get_transport
+from searx.network.network import get_network, initialize
 from tests import SearxTestCase
 
 
@@ -302,6 +305,51 @@ class TestNetwork(SearxTestCase):
             initialize(settings_engines=list(settings['engines']), settings_outgoing=outgoing)
 
         self.assertIs(NETWORKS['__DEFAULT__'], old_default)
+
+    def test_protected_reload_validates_all_mount_options_after_retiring_old_clients(self):
+        old = get_network()
+        loop = get_loop()
+        client = asyncio.run_coroutine_threadsafe(old.get_client(), loop).result(timeout=2)
+        outgoing = copy.deepcopy(settings['outgoing'])
+        proxies = ['http://127.0.0.1:8011', 'http://127.0.0.1:8012']
+        outgoing['wag_protection'] = {'enabled': True}
+        outgoing['proxies'] = {'https': proxies}
+        validated = set()
+
+        def observe_transport(verify, http2, local_address, proxy_url, limit, retries, protected=False):
+            if protected:
+                self.assertIs(get_network(), old)
+                self.assertTrue(client.is_closed)
+                validated.add(proxy_url)
+            return get_transport(verify, http2, local_address, proxy_url, limit, retries, protected)
+
+        with (
+            patch('searx.network.client.get_transport', side_effect=observe_transport),
+            patch.object(httpx.AsyncClient, 'send', side_effect=AssertionError('preflight sent a request')),
+        ):
+            initialize(settings_engines=list(settings['engines']), settings_outgoing=outgoing)
+
+        self.assertEqual(validated, {None, *proxies})
+        self.assertIsNot(get_network(), old)
+        self.assertTrue(get_network().protected)
+        with self.assertRaises(RuntimeError):
+            asyncio.run_coroutine_threadsafe(old.get_client(), loop).result(timeout=2)
+
+    def test_protected_reload_failure_keeps_old_clients_retired(self):
+        old = get_network()
+        loop = get_loop()
+        client = asyncio.run_coroutine_threadsafe(old.get_client(), loop).result(timeout=2)
+        outgoing = copy.deepcopy(settings['outgoing'])
+        outgoing['wag_protection'] = {'enabled': True}
+        with TemporaryDirectory() as config_dir:
+            outgoing['verify'] = str(Path(config_dir) / 'missing-ca.pem')
+            with self.assertRaises(FileNotFoundError):
+                initialize(settings_engines=list(settings['engines']), settings_outgoing=outgoing)
+
+        self.assertIs(get_network(), old)
+        self.assertTrue(client.is_closed)
+        with self.assertRaises(RuntimeError):
+            asyncio.run_coroutine_threadsafe(old.get_client(), loop).result(timeout=2)
 
     def test_ipaddress_cycle(self):
         network = NETWORKS['ipv6']

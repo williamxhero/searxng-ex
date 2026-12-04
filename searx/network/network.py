@@ -14,6 +14,7 @@ import asyncio
 import ipaddress
 import threading
 from itertools import cycle
+from ssl import SSLContext
 
 import httpx
 
@@ -99,6 +100,7 @@ class Network:
         '_local_addresses_cycle',
         '_proxies_cycle',
         '_clients',
+        '_guarded_ssl_context',
         '_lifecycle',
         '_logger',
         'protected',
@@ -132,7 +134,12 @@ class Network:
         self.max_connections = max_connections
         self.max_keepalive_connections = max_keepalive_connections
         self.keepalive_expiry = keepalive_expiry
-        self.proxies = proxies
+        # Keep a protected generation's mount configuration independent of later settings edits.
+        self.proxies = (
+            {pattern: urls if isinstance(urls, str) else list(urls) for pattern, urls in proxies.items()}
+            if protected and isinstance(proxies, dict)
+            else proxies
+        )
         self.using_tor_proxy = using_tor_proxy
         self.local_addresses = local_addresses
         self.retries = retries
@@ -141,6 +148,7 @@ class Network:
         self._local_addresses_cycle = self.get_ipaddress_cycle()
         self._proxies_cycle = self.get_proxy_cycles()
         self._clients = {}
+        self._guarded_ssl_context: SSLContext | None = None
         self._lifecycle = _NetworkLifecycle()
         self._logger = logger.getChild(logger_name) if logger_name else logger
         self.check_parameters()
@@ -247,6 +255,38 @@ class Network:
         async with self._lifecycle.client_lock:
             return await self._create_client(verify, max_redirects)
 
+    def _new_client(self, verify, max_redirects, proxies, local_address):
+        return new_client(
+            self.enable_http,
+            verify,
+            self.enable_http2,
+            self.max_connections,
+            self.max_keepalive_connections,
+            self.keepalive_expiry,
+            proxies,
+            local_address,
+            0,
+            max_redirects,
+            self.log_response if sxng_debug and not self.protected else None,
+            protected=self.protected,
+        )
+
+    async def _preflight_guarded_mounts(self):
+        from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
+        context = httpx.create_ssl_context(verify=self.verify, trust_env=False)
+        # Rotating patterns choose one URL per pattern at runtime. Validate each
+        # selectable mount independently and always validate the direct transport.
+        routes = dict(self.iter_proxies())
+        if any(not urls for urls in routes.values()):
+            raise ProtectionError('route_unsupported')
+        mounts = [{}]
+        mounts.extend({pattern: url} for pattern, urls in routes.items() for url in urls)
+        for proxies in mounts:
+            async with self._new_client(context, self.max_redirects, proxies, None):
+                pass
+        self._guarded_ssl_context = context
+
     async def _create_client(self, verify, max_redirects):
         if self.protected and self.using_tor_proxy:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
@@ -263,27 +303,17 @@ class Network:
             from .protected import _dispatch  # pylint: disable=import-outside-toplevel
 
             _dispatch()
-        verify = self.verify if verify is None else verify
+            if self._guarded_ssl_context is not None and verify is not None and verify != self.verify:
+                from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
+                raise ProtectionError('route_unsupported')
+        verify = self._guarded_ssl_context or (self.verify if verify is None else verify)
         max_redirects = self.max_redirects if max_redirects is None else max_redirects
         local_address = next(self._local_addresses_cycle)
         proxies = next(self._proxies_cycle)  # is a tuple so it can be part of the key
         key = (verify, max_redirects, local_address, proxies)
-        hook_log_response = self.log_response if sxng_debug and not self.protected else None
         if key not in self._clients or self._clients[key].is_closed:
-            client = new_client(
-                self.enable_http,
-                verify,
-                self.enable_http2,
-                self.max_connections,
-                self.max_keepalive_connections,
-                self.keepalive_expiry,
-                dict(proxies),
-                local_address,
-                0,
-                max_redirects,
-                hook_log_response,
-                protected=self.protected,
-            )
+            client = self._new_client(verify, max_redirects, dict(proxies), local_address)
             try:
                 if self.using_tor_proxy and not await self.check_tor_proxy(client, proxies):
                     raise httpx.ProxyError('Network configuration problem: not using Tor')
@@ -491,6 +521,10 @@ def _initialize(settings_engines, settings_outgoing):
     settings_engines = settings_engines or settings['engines']
     settings_outgoing = settings_outgoing or settings['outgoing']
     protection_enabled = settings_outgoing.get('wag_protection', {}).get('enabled') is True
+    old_networks = list(dict.fromkeys(NETWORKS.values()))
+    if protection_enabled and old_networks:
+        # Retirement precedes guarded preflight. A failure cannot revive an old pool.
+        _close_network_generation(old_networks)
 
     # Default parameters for AsyncHTTPTransport. See its implementation for the
     # corresponding defaults in the pinned httpx dependency.
@@ -565,10 +599,10 @@ def _initialize(settings_engines, settings_outgoing):
         image_proxy_params['enable_http2'] = False
         new_networks['image_proxy'] = new_network(image_proxy_params, logger_name='image_proxy')
 
-    # Build and validate the complete replacement before stopping the active
-    # generation. A malformed reload must leave the running generation alive.
-    old_networks = list(dict.fromkeys(NETWORKS.values()))
-    if old_networks:
+    if protection_enabled:
+        _run_network_lifecycle(_preflight_network_generation(new_networks.values()))
+    elif old_networks:
+        # Unprotected reloads retain their previous candidate-validation barrier.
         _close_network_generation(old_networks)
     # Old references remain permanently retired. Readers see one complete map.
     with _REGISTRY_LOCK:
@@ -576,18 +610,26 @@ def _initialize(settings_engines, settings_outgoing):
         NETWORKS.update(new_networks)
 
 
+async def _preflight_network_generation(networks):
+    for network in dict.fromkeys(networks):
+        await network._preflight_guarded_mounts()  # pylint: disable=protected-access
+
+
 def _close_network_generation(networks):
+    _run_network_lifecycle(Network.aclose_all(networks))
+
+
+def _run_network_lifecycle(operation):
     loop = get_loop()
     if loop:
-        future = asyncio.run_coroutine_threadsafe(Network.aclose_all(networks), loop)
+        future = asyncio.run_coroutine_threadsafe(operation, loop)
         try:
-            # wait 3 seconds to close the HTTP clients
             future.result(3)
         except BaseException:
             future.cancel()
             raise
     else:
-        asyncio.run(Network.aclose_all(networks))
+        asyncio.run(operation)
 
 
 @atexit.register
