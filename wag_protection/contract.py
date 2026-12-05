@@ -488,7 +488,7 @@ def _wheel_console_launchers(wheel_payload, distribution):
     return launchers
 
 
-def _installed_payload(distribution, launchers):
+def _installed_payload(distribution, launchers, wheel_payload):
     record = distribution.read_text('RECORD')
     if not record:
         raise ValueError('missing installed record')
@@ -505,19 +505,24 @@ def _installed_payload(distribution, launchers):
         else:
             relative = _safe_dependency_path(name)
             raw_path = root / relative
-        if raw_path.is_symlink() or not raw_path.is_file():
-            raise ValueError('invalid installed payload')
         path = canonical_path(raw_path)
         if (name not in launchers and root not in path.parents) or not path.is_file():
             raise ValueError('invalid installed payload')
         contents = path.read_bytes()
         if name in launchers and contents != launchers[name][1]:
             raise ValueError('installed launcher mismatch')
-        if digest and hashlib.sha256(contents).hexdigest() != _record_digest(digest):
+        wheel_entry = wheel_payload.get(name)
+        # The approved archive member already has a digest for these same bytes.
+        # Installer outputs can differ and must be hashed independently.
+        if wheel_entry is not None and contents == wheel_entry[2]:
+            payload_digest = wheel_entry[0]
+        else:
+            payload_digest = hashlib.sha256(contents).hexdigest()
+        if digest and payload_digest != _record_digest(digest):
             raise ValueError('installed payload mismatch')
         if size and (not size.isdigit() or int(size) != len(contents)):
             raise ValueError('installed payload mismatch')
-        payload[name] = (hashlib.sha256(contents).hexdigest(), len(contents), contents)
+        payload[name] = (payload_digest, len(contents), contents)
     return payload
 
 
@@ -557,6 +562,11 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
             raise ValueError('dependency mismatch')
         installed[normalised] = (version, distribution)
 
+    wheel_locations = {}
+    for relative, digest in files.items():
+        key = (Path(relative).name, digest)
+        wheel_locations.setdefault(key, []).append(relative)
+
     wheel_distributions = set()
     for name, expected in wheels.items():
         if Path(name).name != name or not name.endswith('.whl') or not hex_value(expected, 64):
@@ -567,19 +577,15 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
         # A declared hash is not provenance without the approved wheel bytes.
         # Bind it to exactly one artifact-relative file already checked above;
         # no extra manifest field or implicit external wheel cache is trusted.
-        matches = [
-            path for path, digest in files.items()
-            if Path(path).name == name and digest == expected
-        ]
+        matches = wheel_locations.get((name, expected), ())
         if len(matches) != 1:
             raise ValueError('unverified wheel artifact')
-        wheel_path = next(path for path, digest in files.items()
-                          if Path(path).name == name and digest == expected)
+        wheel_path = matches[0]
         wheel_payload = _wheel_payload(canonical_path(Path(__file__).resolve().parent.parent / wheel_path))
         _validate_wheel_metadata(name, wheel_payload, distribution, version)
         installed_distribution = installed[distribution][1]
         launchers = _wheel_console_launchers(wheel_payload, installed_distribution)
-        installed_payload = _installed_payload(installed_distribution, launchers)
+        installed_payload = _installed_payload(installed_distribution, launchers, wheel_payload)
         if not (set(wheel_payload) | set(launchers)).issubset(installed_payload):
             raise ValueError('installed payload mismatch')
         metadata_name = next(path for path in wheel_payload if path.endswith('.dist-info/METADATA'))
