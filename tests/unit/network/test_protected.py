@@ -602,9 +602,17 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         read_bytes, is_file = Path.read_bytes, Path.is_file
 
         def filesystem_fault(operation, failure):
+            from searx.network.protected import get_store
+
             # The real store first validates its manifest. Inject a
             # filesystem race only after that approved source read.
             state = {'validated': False}
+
+            def validated_store():
+                store = get_store()
+                self.assertNotIsInstance(store, self.api.Refusal)
+                state['validated'] = True
+                return store
 
             def checked_file(path):
                 if path == expected and state['validated'] and operation == 'is_file':
@@ -614,18 +622,19 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             def checked_read(path):
                 if path == expected and state['validated'] and operation == 'read_bytes':
                     raise failure('source became unreadable after manifest validation')
-                raw = read_bytes(path)
-                if path == expected:
-                    state['validated'] = True
-                return raw
+                return read_bytes(path)
 
-            return checked_file, checked_read, state
+            return validated_store, checked_file, checked_read, state
 
         for operation in ('is_file', 'read_bytes'):
             for failure in (OSError, ValueError):
                 with self.subTest(operation=operation, failure=failure.__name__):
-                    checked_file, checked_read, state = filesystem_fault(operation, failure)
-                    with patch.object(Path, 'is_file', checked_file), patch.object(Path, 'read_bytes', checked_read):
+                    validated_store, checked_file, checked_read, state = filesystem_fault(operation, failure)
+                    with (
+                        patch('searx.network.protected.get_store', validated_store),
+                        patch.object(Path, 'is_file', checked_file),
+                        patch.object(Path, 'read_bytes', checked_read),
+                    ):
                         with self.assertRaises(self.api.ProtectionError) as error:
                             validate_engine_source(engine_data, engines.ENGINE_DIR, approved)
                     self.assertTrue(state['validated'])
