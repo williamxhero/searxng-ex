@@ -52,6 +52,49 @@ NATIVE_FILES = (
 )
 
 
+class InstalledFileReadTest(TestCase):
+    def test_fresh_bytes_and_replaced_ancestor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            parent = root / "original"
+            parent.mkdir()
+            member = parent / "module"
+            member.write_bytes(b"first")
+            self.assertEqual(contract._read_installed_file(member), b"first")
+            member.write_bytes(b"second")
+            self.assertEqual(contract._read_installed_file(member), b"second")
+            moved = parent.rename(root / "moved")
+            parent.symlink_to(moved, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                contract._read_installed_file(member)
+
+    def test_refuse_noncanonical_and_nonregular_members(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            for path in (Path("relative"), root / ".." / root.name, root, fifo, root / "missing"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    contract._read_installed_file(path)
+
+    def test_replacement_between_stat_and_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            member = root / "module"
+            member.write_bytes(b"first")
+            other = root / "other"
+            other.write_bytes(b"second")
+            real_open = os.open
+
+            def replace_before_open(path, flags, **kwargs):
+                if path == member.name:
+                    other.replace(member)
+                return real_open(path, flags, **kwargs)
+
+            with patch.object(os, "open", side_effect=replace_before_open), self.assertRaises(ValueError):
+                contract._read_installed_file(member)
+
+
 class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-methods
     def setUp(self):
         # Real, disposable distribution metadata, not a new runtime dependency.

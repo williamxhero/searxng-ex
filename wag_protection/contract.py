@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import sysconfig
 from typing import Literal, NotRequired, TypeGuard, TypedDict, cast
@@ -488,6 +489,39 @@ def _wheel_console_launchers(wheel_payload, distribution):
     return launchers
 
 
+def _read_installed_file(path):
+    """Walk absolute Linux paths without following links or reusing prior reads."""
+    parts = path.parts
+    if len(parts) < 2 or parts[0] != '/' or '..' in parts:
+        raise ValueError('invalid installed payload')
+    if not hasattr(os, 'O_PATH'):
+        path = canonical_path(path)
+        if not path.is_file():
+            raise ValueError('invalid installed payload')
+        return path.read_bytes()
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        parent = os.open('/', flags)
+        try:
+            for component in parts[1:-1]:
+                child = os.open(component, flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            before = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError('invalid installed payload')
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, 'rb') as stream:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                    raise ValueError('invalid installed payload')
+                return stream.read()
+        finally:
+            os.close(parent)
+    except OSError as error:
+        raise ValueError('invalid installed payload') from error
+
+
 def _installed_payload(distribution, launchers, wheel_payload):
     record = distribution.read_text('RECORD')
     if not record:
@@ -505,10 +539,9 @@ def _installed_payload(distribution, launchers, wheel_payload):
         else:
             relative = _safe_dependency_path(name)
             raw_path = root / relative
-        path = canonical_path(raw_path)
-        if (name not in launchers and root not in path.parents) or not path.is_file():
-            raise ValueError('invalid installed payload')
-        contents = path.read_bytes()
+            if not relative.parts:
+                raise ValueError('invalid installed payload')
+        contents = _read_installed_file(raw_path)
         if name in launchers and contents != launchers[name][1]:
             raise ValueError('installed launcher mismatch')
         wheel_entry = wheel_payload.get(name)
