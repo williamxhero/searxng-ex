@@ -191,6 +191,29 @@ def protection_descriptor():
     return descriptor
 
 
+def protected_roster(engine_settings):
+    """Filter the execution list only. Keep the full resolved config bound to the store."""
+    from copy import deepcopy  # pylint: disable=import-outside-toplevel
+    from searx import settings  # pylint: disable=import-outside-toplevel
+
+    store = get_store()
+    if isinstance(store, Refusal):
+        raise ProtectionError(store.reason)
+    if engine_settings != settings['engines']:
+        raise ProtectionError('provenance_error')
+    entries = {entry['engine']: entry for entry in store.manifest['registry']}
+    selected = []
+    for engine in engine_settings:
+        entry = entries.get(engine.get('name'))
+        if entry is None or entry['profile']['live_hold']:
+            continue
+        if engine.get('inactive', False) is not False or engine.get('disabled', False) is not False:
+            continue
+        validate_engine_settings(engine)
+        selected.append(deepcopy(engine))
+    return selected, store.manifest
+
+
 def validate_engine_settings(engine_data):
     store = get_store()
     if isinstance(store, Refusal):

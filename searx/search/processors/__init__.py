@@ -17,6 +17,8 @@ __all__ = [
 import typing as t
 
 import os
+import threading
+from contextlib import contextmanager
 from searx import logger
 from searx import engines
 
@@ -54,8 +56,91 @@ class ProcessorMap(dict[str, EngineProcessor]):
         OnlineUrlSearchProcessor.engine_type: OnlineUrlSearchProcessor,
     }
 
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.RLock()
+        self._generation = object()
+        self._binding = None
+        self._aliases: dict[str, str] = {}
+        self._active = 0
+
+    @contextmanager
+    def reload(self, protected):
+        """Retire callbacks before preflight and publish only a complete generation."""
+        with self._lock:
+            if self._active:
+                from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
+                raise ProtectionError('lock_busy')
+            self._generation = object()
+            if protected or self._binding is not None:
+                self.clear()
+            self._binding = None
+            self._aliases = {}
+            try:
+                yield
+            except BaseException:
+                self._generation = object()
+                self.clear()
+                raise
+
+    @staticmethod
+    def binding(manifest):
+        return (manifest['artifact_digest'], manifest['config_digest'], manifest['registry_digest'])
+
+    def publish(self, manifest):
+        """Called under the reload lock after synchronous protected init."""
+        for entry in manifest['registry']:
+            for alias in entry['aliases']:
+                key = alias.replace('-', ' ').replace('_', ' ').lower()
+                if self._aliases.setdefault(key, entry['engine']) != entry['engine']:
+                    self._aliases[key] = ''  # Ambiguous selectors may never choose a default.
+        self._binding = self.binding(manifest)
+
+    def protected_alias(self, value):
+        with self._lock:
+            return self._aliases.get(value)
+
+    @contextmanager
+    def selection(self, manifest):
+        """Pin the ready generation from parameter construction through dispatch."""
+        with self._lock:
+            current = {}
+            pinned = self._binding == self.binding(manifest)
+            if pinned:
+                current = {name: proc for name, proc in self.items() if engines.engines.get(name) is proc.engine}
+                self._active += 1
+        try:
+            yield current
+        finally:
+            with self._lock:
+                if pinned:
+                    self._active -= 1
+
+    @contextmanager
+    def use(self, processor):
+        """Pin the network generation until the worker exits, including after timeout."""
+        with self._lock:
+            current = self._binding is not None and self.get(processor.engine.name) is processor
+            if current:
+                self._active += 1
+        try:
+            yield current
+        finally:
+            if current:
+                with self._lock:
+                    self._active -= 1
+
     def init(self, engine_list: list[dict[str, t.Any]]):
         """Initialize all engines and registers a processor for each engine."""
+
+        generation = self._generation
+
+        def register(processor, success):
+            with self._lock:
+                if generation is not self._generation:
+                    return False
+                return self.register_processor(processor, success)
 
         for eng_settings in engine_list:
             eng_name: str = eng_settings["name"]
@@ -76,7 +161,7 @@ class ProcessorMap(dict[str, EngineProcessor]):
 
             # initialize (and register) the engine
             eng_proc = proc_cls(eng_obj)
-            eng_proc.initialize(self.register_processor)
+            eng_proc.initialize(register)
 
     def register_processor(self, eng_proc: EngineProcessor, eng_proc_ok: bool) -> bool:
         """Register the :py:obj:`EngineProcessor`.

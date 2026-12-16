@@ -322,17 +322,31 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             parse=engine.response,
         )
 
-    # Settings, artifact provenance and loopback trust must be prepared and restored as one fixture.
-    # pylint: disable-next=too-many-locals
-    def native_search_fixture(self, *, include_yandex=False, bing_proxies=None):
-        from copy import deepcopy
+    @staticmethod
+    def _fixture_registry(engine_settings, restricted):
         from typing import cast
-        from searx import settings
-        import searx.search
+
+        approved = registry()
+        for entry in approved:
+            configured = next((engine for engine in engine_settings if engine['name'] == entry['engine']), None)
+            if configured:
+                profile = cast(dict[str, object], entry['profile'])
+                if restricted and entry['engine'] == 'quark':
+                    profile['live_hold'] = True
+                    aliases = cast(list[str], entry['aliases'])
+                    aliases.extend(['held alias', 'Mixed-Quark'])
+                profile['settings'] = {
+                    key: value for key, value in configured.items() if key not in ('name', 'engine', 'proxies')
+                }
+                if 'proxies' in configured:
+                    from searx.network.protected import engine_proxy_digest
+
+                    profile['proxy_digest'] = engine_proxy_digest(configured['proxies'])
+        return approved
+
+    def _preserve_network_context(self):
         from searx.network import THREADLOCAL
-        from searx.network.network import NETWORKS, done
-        from searx.search.models import EngineRef, SearchQuery
-        from searx.network.protected import resolved_config_digest
+        from searx.network.network import NETWORKS
 
         previous_networks = dict(NETWORKS)
         previous_thread_context = dict(THREADLOCAL.__dict__)
@@ -344,6 +358,16 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             THREADLOCAL.__dict__.update(previous_thread_context)
 
         self.addCleanup(restore_network_context)
+
+    def native_search_fixture(self, *, include_yandex=False, bing_proxies=None, restricted=False):
+        from copy import deepcopy
+        from searx import settings
+        import searx.search
+        from searx.network.network import done
+        from searx.search.models import EngineRef, SearchQuery
+        from searx.network.protected import resolved_config_digest
+
+        self._preserve_network_context()
         self.tls_fixture()
         engine_settings = [
             {
@@ -376,18 +400,16 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             )
         if bing_proxies is not None:
             engine_settings[0]['proxies'] = bing_proxies
-        approved = registry()
-        for entry in approved:
-            configured = next((engine for engine in engine_settings if engine['name'] == entry['engine']), None)
-            if configured:
-                profile = cast(dict[str, object], entry['profile'])
-                profile['settings'] = {
-                    key: value for key, value in configured.items() if key not in ('name', 'engine', 'proxies')
-                }
-                if 'proxies' in configured:
-                    from searx.network.protected import engine_proxy_digest
-
-                    profile['proxy_digest'] = engine_proxy_digest(configured['proxies'])
+        if restricted:
+            engine_settings[1]['disabled'] = True
+            engine_settings.extend(
+                [
+                    {'name': 'other', 'engine': 'not_registered'},
+                    {'name': 'yandex', 'engine': 'yandex', 'disabled': True},
+                    {'name': 'chinaso news', 'engine': 'chinaso', 'inactive': True},
+                ]
+            )
+        approved = self._fixture_registry(engine_settings, restricted)
         root = Path(self.parent.name) / 'same-query-native'
         self.api.initialize_fixture(
             root,
@@ -460,6 +482,177 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         self.assertEqual(response.status_code, 200)
         descriptor = response.get_json()['outbound_protection']
         self.assertEqual((descriptor['admission'], descriptor['reason']), ('blocked', 'provenance_error'))
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+
+    def test_explicit_unavailable_never_defaults_to_other_engines(self):
+        import searx.webapp
+
+        _, root, _ = self.native_search_fixture()
+        before = (root / 'ledger.sqlite').read_bytes()
+        client = searx.webapp.app.test_client()
+        query = {'q': 'synthetic unavailable', 'format': 'json', 'engines': 'private/example'}
+        response = client.get('/search', query_string=query)
+        self.assertEqual(response.status_code, 200)
+        summary = response.get_json()['outbound_protection']
+        self.assertEqual((summary['status'], summary['retryable']), ('refused', False))
+        self.assertNotIn('private/example', json.dumps(summary))
+        self.assertEqual([r['reason'] for r in summary['engines']], ['capability_refused'])
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+
+    def test_restricted_roster_loads_only_admitted_and_reports_held_alias(self):
+        import searx.webapp
+        from searx import engines, settings
+        from searx.search.processors import PROCESSORS
+
+        with patch.object(engines, 'load_module', wraps=engines.load_module) as loader:
+            _, root, _ = self.native_search_fixture(restricted=True)
+        self.assertEqual([call.args[0] for call in loader.call_args_list], ['bing.py'])
+        self.assertEqual(set(PROCESSORS), {'bing'})
+        self.assertEqual(set(engines.engines), {'bing'})
+        self.assertEqual(len(settings['engines']), 5)
+        self.assertTrue(settings['engines'][1]['disabled'])
+        before = (root / 'ledger.sqlite').read_bytes()
+        client = searx.webapp.app.test_client()
+        query = {'q': 'synthetic roster', 'format': 'json'}
+        for name, reason in [
+            ('quark', 'operator_hold'),
+            ('held alias', 'operator_hold'),
+            ('other', 'capability_refused'),
+            ('yandex', 'capability_refused'),
+        ]:
+            response = client.post('/search', data=dict(query, engines=name))
+            self.assertEqual(response.status_code, 200)
+            summary = response.get_json()['outbound_protection']
+            self.assertEqual((summary['status'], summary['retryable']), ('refused', False))
+            self.assertEqual([(r['reason'], r['reservations']) for r in summary['engines']], [(reason, 0)])
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+        response = client.get('/search', query_string=dict(query, engines='bing,held alias'))
+        summary = response.get_json()['outbound_protection']
+        self.assertEqual((summary['status'], summary['retryable']), ('partial', False))
+        self.assertEqual(
+            [(r['engine'], r['reason']) for r in summary['engines']], [('bing', None), ('quark', 'operator_hold')]
+        )
+        self.assertEqual(self.tls_server.headers, 1)
+
+    def test_roster_preserves_literal_bang(self):
+        import searx.webapp
+
+        self.native_search_fixture(restricted=True)
+        client = searx.webapp.app.test_client()
+        for form in ({}, {'engines': 'bing'}):
+            response = client.get('/search', query_string=dict(form, q='CSS !important', format='json'))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()['query'], 'CSS !important')
+            self.assertEqual(response.get_json()['outbound_protection']['status'], 'complete')
+        self.assertEqual(self.tls_server.headers, 2)
+
+    def test_roster_bang_category_and_explicit_list_precedence(self):
+        import searx.webapp
+
+        _, root, _ = self.native_search_fixture(restricted=True)
+        before = (root / 'ledger.sqlite').read_bytes()
+        client = searx.webapp.app.test_client()
+        for form in (
+            {'q': '!Mixed-Quark unavailable'},
+            {'q': '!mixed_quark unavailable'},
+            {'q': '!qk unavailable'},
+            {'q': '!quark unavailable'},
+            {'q': 'missing category', 'categories': 'images'},
+            {'q': 'missing category', 'category_images': 'on'},
+            {'q': '!!g unavailable', 'engines': 'quark'},
+        ):
+            response = client.get('/search', query_string=dict(form, format='json'))
+            self.assertEqual(response.status_code, 200)
+            summary = response.get_json()['outbound_protection']
+            self.assertEqual(summary['status'], 'refused')
+            self.assertFalse(summary['retryable'])
+            self.assertEqual(
+                summary['engines'][0]['reason'], 'operator_hold' if '!' in form['q'] else 'capability_refused'
+            )
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+        for names, status in [('bing', 'complete'), ('bing,missing', 'partial')]:
+            query = {'q': '!!g local choice', 'engines': names, 'format': 'json'}
+            response = client.get('/search', query_string=query)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()['outbound_protection']['status'], status)
+        self.assertEqual(self.tls_server.headers, 2)
+
+    def test_processor_generation_discards_delayed_registration(self):
+        from searx import engines
+        from searx.search.processors import ProcessorMap
+
+        callbacks = []
+        processors = ProcessorMap()
+        engine = SimpleNamespace(name='test')
+
+        def delayed(obj):
+            return SimpleNamespace(engine=obj, initialize=callbacks.append)
+
+        with patch.dict(engines.engines, {'test': engine}), patch.dict(processors.processor_types, {'online': delayed}):
+            with processors.reload(False):
+                processors.init([{'name': 'test'}])
+            with processors.reload(True):
+                processors.init([{'name': 'test'}])
+            current = SimpleNamespace(engine=engine)
+            self.assertTrue(callbacks[1](current, True))
+            self.assertFalse(callbacks[0](SimpleNamespace(engine=engine), True))
+            self.assertIs(processors['test'], current)
+
+    def test_roster_busy_worker_blocks_replacement_and_old_worker_cannot_enter(self):
+        import searx.search
+        from searx.search.processors import PROCESSORS
+
+        _, root, manifest = self.native_search_fixture()
+        before = (root / 'ledger.sqlite').read_bytes()
+        old = PROCESSORS['bing']
+        with PROCESSORS.selection(manifest) as current:
+            self.assertIs(current['bing'], old)
+            with self.assertRaises(self.api.ProtectionError) as error:
+                searx.search.initialize(enable_metrics=False)
+            self.assertEqual(error.exception.reason, 'lock_busy')
+        with PROCESSORS.use(old) as admitted:
+            self.assertTrue(admitted)
+            with self.assertRaises(self.api.ProtectionError):
+                searx.search.initialize(enable_metrics=False)
+        searx.search.initialize(enable_metrics=False)
+        self.assertIsNot(PROCESSORS['bing'], old)
+        with PROCESSORS.use(old) as admitted:
+            self.assertFalse(admitted)
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+
+    def test_roster_refused_selection_cannot_broaden_to_a_category(self):
+        import searx.webapp
+
+        _, root, _ = self.native_search_fixture()
+        client = searx.webapp.app.test_client()
+        before = (root / 'ledger.sqlite').read_bytes()
+        for names in ('missing', '', ', ,', ','.join(['bing'] + [f'missing{i}' for i in range(64)])):
+            query = {'q': 'offline scope', 'engines': names, 'categories': 'general', 'format': 'json'}
+            summary = client.get('/search', query_string=query).get_json()['outbound_protection']
+            self.assertEqual((summary['status'], summary['retryable']), ('refused', False))
+            self.assertEqual(len(summary['engines']), 1)
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual(self.tls_server.headers, 0)
+
+    def test_failed_reload_cannot_reuse_processors(self):
+        import searx.search
+        from searx import settings
+        from searx.search.processors import PROCESSORS
+
+        search, root, _ = self.native_search_fixture()
+        old = PROCESSORS['bing']
+        before = (root / 'ledger.sqlite').read_bytes()
+        with patch.dict(settings['engines'][0], {'shortcut': 'changed'}):
+            with self.assertRaises(self.api.ProtectionError):
+                searx.search.initialize(enable_metrics=False)
+        self.assertFalse(PROCESSORS)
+        with patch.object(old, 'get_params', side_effect=AssertionError('stale processor')):
+            search.search_standard()
         self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
         self.assertEqual(self.tls_server.headers, 0)
 

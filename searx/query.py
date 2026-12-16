@@ -191,6 +191,12 @@ class BangParser(QueryPartParser):
         return found
 
     def _parse(self, value):
+        if settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False:
+            denied = self._denied(value)
+            if denied is not None:
+                self.raw_text_query.denied_engines.append(denied)
+                return True
+
         # check if prefix is equal with engine shortcut
         if value in engine_shortcuts:  # pylint: disable=consider-using-get
             value = engine_shortcuts[value]
@@ -212,6 +218,25 @@ class BangParser(QueryPartParser):
             return True
 
         return False
+
+    def _denied(self, value):
+        from searx.search.processors import PROCESSORS  # pylint: disable=import-outside-toplevel
+
+        alias = PROCESSORS.protected_alias(value)
+        if alias is not None:
+            return alias if alias != value or value not in engines else None
+        for engine in settings['engines']:
+            if value in (engine.get('shortcut'), engine['name']):
+                return None if engine['name'] in engines else engine['name']
+        if value not in categories and (
+            value in settings['categories_as_tabs']
+            or any(
+                value in (items.split(',') if isinstance(items, str) else items)
+                for items in (e.get('categories') or [] for e in settings['engines'])
+            )
+        ):
+            return value
+        return None
 
     def _autocomplete(self, first_char, value):
         if not value:
@@ -265,6 +290,7 @@ class RawTextQuery:
         self.disabled_engines = disabled_engines if disabled_engines else []
         # parsed values
         self.enginerefs = []
+        self.denied_engines = []
         self.languages = []
         self.timeout_limit = None
         self.external_bang = None

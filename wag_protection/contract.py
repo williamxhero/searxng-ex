@@ -736,6 +736,8 @@ def validate_manifest(manifest, root, mode):
         'searx/settings.yml', 'searx/settings_defaults.py', 'searx/settings_loader.py',
         'searx/network/__init__.py', 'searx/network/client.py', 'searx/network/network.py',
         'searx/network/protected.py', 'searx/search/__init__.py',
+        'searx/query.py',
+        'searx/webadapter.py', 'searx/search/models.py', 'searx/search/processors/__init__.py',
         'searx/search/processors/abstract.py', 'searx/search/processors/online.py',
         'searx/results.py', 'searx/webutils.py', 'searx/webapp.py', 'searx/exceptions.py', 'searx/utils.py',
     )

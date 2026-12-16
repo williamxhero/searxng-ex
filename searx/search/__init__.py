@@ -35,19 +35,23 @@ def initialize(
     check_network: bool = False,
     enable_metrics: bool = True,
 ):
-    settings_engines = settings_engines or settings['engines']
-    if settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False:
-        from searx.network.protected import validate_engine_settings  # pylint: disable=import-outside-toplevel
+    protected = settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False
+    with PROCESSORS.reload(protected):
+        if settings_engines is None:
+            settings_engines = settings['engines']
+        manifest = None
+        if protected:
+            from searx.network.protected import protected_roster  # pylint: disable=import-outside-toplevel
 
-        for engine_data in settings_engines:
-            if not engine_data.get('inactive', False):
-                validate_engine_settings(engine_data)
-    load_engines(settings_engines)
-    initialize_network(settings_engines, settings['outgoing'])
-    if check_network:
-        check_network_configuration()
-    initialize_metrics([engine['name'] for engine in settings_engines], enable_metrics)
-    PROCESSORS.init(settings_engines)
+            settings_engines, manifest = protected_roster(settings_engines)
+        load_engines(settings_engines)
+        initialize_network(settings_engines, settings['outgoing'])
+        if check_network:
+            check_network_configuration()
+        initialize_metrics([engine['name'] for engine in settings_engines], enable_metrics)
+        PROCESSORS.init(settings_engines)
+        if manifest is not None:
+            PROCESSORS.publish(manifest)
 
 
 class Search:
@@ -95,8 +99,9 @@ class Search:
         return bool(results)
 
     # do search-request
-    def _get_requests(self) -> tuple[list[tuple[str, str, RequestParams]], float]:
-        # init vars
+    def _get_requests(self, processors=None) -> tuple[list[tuple[str, str, RequestParams]], float]:
+        if processors is None:
+            processors = PROCESSORS
         requests: list[tuple[str, str, RequestParams]] = []
 
         # max of all selected engine timeout
@@ -104,7 +109,7 @@ class Search:
 
         # start search-request for all selected engines
         for engineref in self.search_query.engineref_list:
-            processor = PROCESSORS.get(engineref.name)
+            processor = processors.get(engineref.name)
             if not processor:
                 # engine does not exists; not yet or the 'init' method of the
                 # engine has been failed and the engine has not been registered.
@@ -177,23 +182,32 @@ class Search:
                     self.result_container.add_unresponsive_engine(th._engine_name, 'timeout')
                     PROCESSORS[th._engine_name].logger.error('engine timeout')
 
-    def _search_protected(self, store, requests):
+    def _protected_refs(self, store):
         from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+        from searx.search.models import EngineRef  # pylint: disable=import-outside-toplevel
 
-        aliases = (
-            {}
-            if isinstance(store, Refusal)
-            else {alias: entry['engine'] for entry in store.manifest['registry'] for alias in entry['aliases']}
-        )
-        refs = []
-        for engineref in sorted(
-            self.search_query.engineref_list, key=lambda ref: (aliases.get(ref.name, ref.name), ref.category)
-        ):
-            ref = {
-                'engine': aliases.get(engineref.name, engineref.name),
+        registry = [] if isinstance(store, Refusal) else store.manifest['registry']
+        aliases = {alias: entry['engine'] for entry in registry for alias in entry['aliases']}
+        held = {entry['engine'] for entry in registry if entry['profile']['live_hold']}
+        selection: list[tuple[EngineRef, str, str | None]] = [
+            (ref, aliases.get(ref.name, ref.name), None) for ref in self.search_query.engineref_list
+        ]
+        # Rejected selections cannot enter dispatch or echo arbitrary form values.
+        for name in self.search_query.denied_engines or ():
+            label = aliases.get(name, 'unavailable')
+            selection.append((EngineRef(label, 'none'), label, 'capability_refused'))
+        if not selection:
+            selection.append((EngineRef('unavailable', 'none'), 'unavailable', 'capability_refused'))
+        for engineref, label, reason in sorted(selection, key=lambda item: (item[1], item[0].category)):
+            if isinstance(store, Refusal):
+                reason = store.reason
+            elif label in held:
+                reason = 'operator_hold'
+            yield engineref, {
+                'engine': label,
                 'category': engineref.category,
                 'status': 'refused',
-                'reason': None,
+                'reason': reason,
                 'outcome': None,
                 'reservations': 0,
                 'connection_attempts': None,
@@ -202,11 +216,16 @@ class Search:
                 'elapsed_s': None,
                 'deadline_exceeded': False,
             }
+
+    def _search_protected(self, store, requests, processors):
+        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+
+        refs = []
+        for engineref, ref in self._protected_refs(store):
             refs.append(ref)
-            if isinstance(store, Refusal):
-                ref['reason'] = store.reason
+            if ref['reason'] is not None:
                 continue
-            processor = PROCESSORS.get(engineref.name)
+            processor = processors.get(engineref.name)
             params = next(
                 (
                     params
@@ -275,16 +294,20 @@ class Search:
 
         def work(processor, params, completed, observer):
             try:
-                completed.append(
-                    processor.search_protected(
-                        self.search_query.query,
-                        params,
-                        store,
-                        self.start_time,
-                        self.actual_timeout,
-                        observer=observer,
+                with PROCESSORS.use(processor) as current:
+                    if not current:
+                        completed.append(Refusal('capability_refused'))
+                        return
+                    completed.append(
+                        processor.search_protected(
+                            self.search_query.query,
+                            params,
+                            store,
+                            self.start_time,
+                            self.actual_timeout,
+                            observer=observer,
+                        )
                     )
-                )
             # Keep arbitrary engine exception text out of machine evidence.
             except Exception:  # pylint: disable=broad-exception-caught
                 completed.append(Refusal('storage_error'))
@@ -357,11 +380,12 @@ class Search:
             store = get_store()
             if isinstance(store, Refusal):
                 self.actual_timeout = 0
-                self._search_protected(store, [])
+                self._search_protected(store, [], {})
             else:
-                requests, self.actual_timeout = self._get_requests()
-                self.actual_timeout = min(self.actual_timeout, 3.0)
-                self._search_protected(store, requests)
+                with PROCESSORS.selection(store.manifest) as processors:
+                    requests, self.actual_timeout = self._get_requests(processors)
+                    self.actual_timeout = min(self.actual_timeout, 3.0)
+                    self._search_protected(store, requests, processors)
             return True
         requests, self.actual_timeout = self._get_requests()
 
@@ -375,7 +399,9 @@ class Search:
     # do search-request
     def search(self) -> ResultContainer:
         self.start_time = default_timer()
-        if not self.search_external_bang():
+        if self.search_query.denied_engines is not None:
+            self.search_standard()
+        elif not self.search_external_bang():
             if not self.search_answerers():
                 self.search_standard()
         return self.result_container
