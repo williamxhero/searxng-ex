@@ -19,6 +19,7 @@ from unittest.mock import patch
 import zipfile
 
 from wag_protection import contract
+from wag_protection.contract import _read_installed_file
 
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -60,13 +61,13 @@ class InstalledFileReadTest(TestCase):
             parent.mkdir()
             member = parent / "module"
             member.write_bytes(b"first")
-            self.assertEqual(contract._read_installed_file(member), b"first")
+            self.assertEqual(_read_installed_file(member), b"first")
             member.write_bytes(b"second")
-            self.assertEqual(contract._read_installed_file(member), b"second")
+            self.assertEqual(_read_installed_file(member), b"second")
             moved = parent.rename(root / "moved")
             parent.symlink_to(moved, target_is_directory=True)
             with self.assertRaises(ValueError):
-                contract._read_installed_file(member)
+                _read_installed_file(member)
 
     def test_refuse_noncanonical_and_nonregular_members(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -75,7 +76,7 @@ class InstalledFileReadTest(TestCase):
             os.mkfifo(fifo)
             for path in (Path("relative"), root / ".." / root.name, root, fifo, root / "missing"):
                 with self.subTest(path=path), self.assertRaises(ValueError):
-                    contract._read_installed_file(path)
+                    _read_installed_file(path)
 
     @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
     def test_stream_creation_failure_closes_file_and_directories(self):
@@ -92,7 +93,7 @@ class InstalledFileReadTest(TestCase):
 
             with patch.object(os, "open", side_effect=remember_open), patch.object(io, "FileIO", side_effect=OSError):
                 with self.assertRaises(ValueError):
-                    contract._read_installed_file(member)
+                    _read_installed_file(member)
             self.assertEqual(len(opened), len(member.parts))
             for fd in set(opened):
                 with self.assertRaises(OSError):
@@ -114,7 +115,7 @@ class InstalledFileReadTest(TestCase):
                 return real_open(path, flags, **kwargs)
 
             with patch.object(os, "open", side_effect=replace_before_open), self.assertRaises(ValueError):
-                contract._read_installed_file(member)
+                _read_installed_file(member)
 
 
 class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-methods
