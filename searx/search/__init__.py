@@ -335,7 +335,11 @@ class Search:
                 'contract': 'wag.outbound.v2',
                 'artifact_digest': manifest.get('artifact_digest'),
                 'registry_digest': manifest.get('registry_digest'),
-                'config_digest': resolved_config_digest(settings['engines'], settings['outgoing']),
+                'config_digest': (
+                    manifest.get('config_digest')
+                    if isinstance(store, Refusal)
+                    else resolved_config_digest(settings['engines'], settings['outgoing'])
+                ),
                 'status': status,
                 'retryable': status == 'complete',
                 'engines': refs,

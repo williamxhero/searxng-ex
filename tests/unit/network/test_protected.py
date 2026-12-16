@@ -324,8 +324,9 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
 
     # Settings, artifact provenance and loopback trust must be prepared and restored as one fixture.
     # pylint: disable-next=too-many-locals
-    def native_search_fixture(self, *, include_yandex=False):
+    def native_search_fixture(self, *, include_yandex=False, bing_proxies=None):
         from copy import deepcopy
+        from typing import cast
         from searx import settings
         import searx.search
         from searx.network import THREADLOCAL
@@ -373,13 +374,20 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
                     'search_type': 'web',
                 }
             )
+        if bing_proxies is not None:
+            engine_settings[0]['proxies'] = bing_proxies
         approved = registry()
         for entry in approved:
             configured = next((engine for engine in engine_settings if engine['name'] == entry['engine']), None)
             if configured:
-                entry['profile']['settings'] = {
-                    key: value for key, value in configured.items() if key not in ('name', 'engine')
+                profile = cast(dict[str, object], entry['profile'])
+                profile['settings'] = {
+                    key: value for key, value in configured.items() if key not in ('name', 'engine', 'proxies')
                 }
+                if 'proxies' in configured:
+                    from searx.network.protected import engine_proxy_digest
+
+                    profile['proxy_digest'] = engine_proxy_digest(configured['proxies'])
         root = Path(self.parent.name) / 'same-query-native'
         self.api.initialize_fixture(
             root,
@@ -454,6 +462,93 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         self.assertEqual((descriptor['admission'], descriptor['reason']), ('blocked', 'provenance_error'))
         self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
         self.assertEqual(self.tls_server.headers, 0)
+
+    def test_native_engine_proxy_binding_and_configuration_drift(self):
+        from searx import settings
+        from searx.network.network import NETWORKS
+        from searx.network.protected import protection_descriptor
+
+        route = {'all://': [f'http://127.0.0.1:{self.server.server_port}']}
+        search, root, manifest = self.native_search_fixture(bing_proxies=route)
+        self.assertEqual(NETWORKS['bing'].proxies, route)
+        self.assertFalse(NETWORKS['quark'].proxies)
+        self.assertNotIn('127.0.0.1', json.dumps(manifest['registry']))
+        before = (root / 'ledger.sqlite').read_bytes()
+        self.assertEqual(protection_descriptor()['admission'], 'available')
+        settings['engines'][0]['proxies'] = {'all://': ['http://127.0.0.1:1']}
+        self.assertEqual(protection_descriptor()['reason'], 'provenance_error')
+        search.search_standard()
+        summary = search.result_container.outbound_protection
+        assert summary is not None
+        self.assertEqual(summary['status'], 'refused')
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual((self.server.headers, self.tls_server.headers), (0, 0))
+
+    def test_native_unsupported_engine_proxy_refuses_without_reparsing_the_route(self):
+        from searx import settings
+
+        search, root, _ = self.native_search_fixture()
+        before = (root / 'ledger.sqlite').read_bytes()
+        settings['engines'][0]['proxies'] = {'all://': []}
+        search.search_standard()
+        summary = search.result_container.outbound_protection
+        assert summary is not None
+        self.assertEqual(summary['status'], 'refused')
+        self.assertIsNone(summary.get('config_digest'))
+        self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
+        self.assertEqual((self.server.headers, self.tls_server.headers), (0, 0))
+
+    def test_engine_proxy_projection_rejects_unsupported_routes(self):
+        from searx.network.protected import engine_proxy_digest
+
+        first, second = 'http://127.0.0.1:8111', 'http://127.0.0.1:8112'
+        self.assertEqual(engine_proxy_digest(first), engine_proxy_digest({'all://': [first]}))
+        self.assertNotEqual(
+            engine_proxy_digest({'all://': [first, second]}), engine_proxy_digest({'all://': [second, first]})
+        )
+        for invalid in (
+            {},
+            None,
+            {'https://': []},
+            {'http': first, 'http://': second},
+            {'ftp': first},
+            'http://user:pass@localhost',
+            'socks5://localhost',
+            'http://localhost:0',
+            'https://localhost:65536',
+            first + '?key=test',
+            first + '/path',
+        ):
+            with self.subTest(route_type=type(invalid).__name__), self.assertRaises(ValueError):
+                engine_proxy_digest(invalid)
+
+    def test_engine_proxy_profile_binding(self):
+        from searx.network import protected
+        from wag_protection import ProtectionError
+
+        direct = {'name': 'bing', 'engine': 'bing', 'disabled': False}
+        routed = dict(direct, proxies={'all://': 'http://127.0.0.1:8111'})
+        changed = dict(direct, proxies={'all://': 'http://127.0.0.1:8112'})
+        digest = protected.resolved_config_digest
+        self.assertNotEqual(digest([direct], {}), digest([routed], {}))
+        self.assertNotEqual(digest([changed], {}), digest([routed], {}))
+        profile: dict[str, object] = {'live_hold': False, 'settings': {'disabled': False}}
+        entry = {'engine': 'bing', 'module': 'bing', 'profile': profile}
+        store = SimpleNamespace(manifest={'registry': [entry]})
+        with patch.object(protected, 'get_store', return_value=store):
+            self.assertIs(protected.validate_engine_settings(direct), entry)
+            with self.assertRaises(ProtectionError):
+                protected.validate_engine_settings(routed)
+            profile['proxy_digest'] = protected.engine_proxy_digest(routed['proxies'])
+            self.assertIs(protected.validate_engine_settings(routed), entry)
+            for other in (changed, direct, dict(routed, network='default'), dict(routed, disabled=True)):
+                with self.subTest(fields=sorted(other)), self.assertRaises(ProtectionError):
+                    protected.validate_engine_settings(other)
+            profile['live_hold'] = True
+            with self.assertRaises(ProtectionError):
+                protected.validate_engine_settings(routed)
+        self.assertEqual(routed['proxies'], {'all://': 'http://127.0.0.1:8111'})
+        self.assertEqual(self.client_sockets, [])
 
     def test_config_refuses_shadow_loaded_native_module_without_storage_or_send(self):
         import importlib.util

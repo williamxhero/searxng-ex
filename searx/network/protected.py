@@ -56,6 +56,45 @@ NETWORK_CONFIG_FIELDS = (
 )
 
 
+def engine_proxy_digest(proxies):
+    """Bind an explicit HTTP proxy override without retaining a URL or credentials."""
+    if isinstance(proxies, str):
+        proxies = {'all://': proxies}
+    if not isinstance(proxies, dict) or not proxies:
+        raise ValueError('invalid engine route')
+    routes = {}
+    for pattern, address in proxies.items():
+        if pattern not in ('all://', 'http://', 'https://', 'http', 'https', 'http:', 'https:'):
+            raise ValueError('unsupported engine route')
+        key = pattern.rstrip(':/')
+        addresses = [address] if isinstance(address, str) else address
+        if key in routes or not isinstance(addresses, list) or not addresses:
+            raise ValueError('ambiguous engine route')
+        routes[key] = [_proxy_endpoint(value) for value in addresses]
+    return json_digest(routes)
+
+
+def _proxy_endpoint(address):
+    if not isinstance(address, str):
+        raise ValueError('invalid engine route')
+    try:
+        url = httpx.URL(address)
+    except httpx.InvalidURL:
+        raise ValueError('invalid engine route') from None
+    if url.scheme not in ('http', 'https') or not url.host or url.raw_path != b'/' or url.fragment or url.userinfo:
+        raise ValueError('unsupported engine route')
+    if url.port is not None and not 1 <= url.port <= 65535:
+        raise ValueError('invalid engine port')
+    return {'scheme': url.scheme, 'host': url.host, 'port': url.port}
+
+
+def _engine_projection(engine):
+    fields = {key: engine[key] for key in sorted(ENGINE_CONFIG_FIELDS) if key in engine}
+    if 'proxies' in engine:
+        fields['proxy_digest'] = engine_proxy_digest(engine['proxies'])
+    return fields
+
+
 def resolved_config_digest(engine_settings, outgoing):
     """Hash only current resolved, nonsecret settings, never the manifest's assertion."""
 
@@ -74,10 +113,7 @@ def resolved_config_digest(engine_settings, outgoing):
         return result
 
     projection = {
-        'engines': [
-            {key: engine[key] for key in sorted(ENGINE_CONFIG_FIELDS) if key in engine}
-            for engine in sorted(engine_settings, key=lambda item: item['name'])
-        ],
+        'engines': [_engine_projection(engine) for engine in sorted(engine_settings, key=lambda item: item['name'])],
         'outgoing': network_projection(outgoing),
         'networks': {name: network_projection(value) for name, value in sorted(outgoing.get('networks', {}).items())},
     }
@@ -160,12 +196,16 @@ def validate_engine_settings(engine_data):
     if isinstance(store, Refusal):
         raise ProtectionError(store.reason)
     approved = next((entry for entry in store.manifest['registry'] if entry['engine'] == engine_data.get('name')), None)
+    if approved is None or approved['module'] != engine_data.get('engine') or approved['profile']['live_hold']:
+        raise ProtectionError('capability_refused')
+    try:
+        proxy_digest = engine_proxy_digest(engine_data['proxies']) if 'proxies' in engine_data else None
+    except ValueError as exc:
+        raise ProtectionError('route_unsupported') from exc
     if (
-        approved is None
-        or approved['module'] != engine_data.get('engine')
-        or approved['profile']['live_hold']
-        or set(engine_data) - ENGINE_CONFIG_FIELDS
-        or {key: value for key, value in engine_data.items() if key not in ('name', 'engine')}
+        set(engine_data) - ENGINE_CONFIG_FIELDS - {'proxies'}
+        or approved['profile'].get('proxy_digest') != proxy_digest
+        or {key: value for key, value in engine_data.items() if key not in ('name', 'engine', 'proxies')}
         != approved['profile'].get('settings')
     ):
         raise ProtectionError('capability_refused')
