@@ -35,13 +35,23 @@ def initialize(
     check_network: bool = False,
     enable_metrics: bool = True,
 ):
-    settings_engines = settings_engines or settings['engines']
-    load_engines(settings_engines)
-    initialize_network(settings_engines, settings['outgoing'])
-    if check_network:
-        check_network_configuration()
-    initialize_metrics([engine['name'] for engine in settings_engines], enable_metrics)
-    PROCESSORS.init(settings_engines)
+    protected = settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False
+    with PROCESSORS.reload(protected):
+        if settings_engines is None:
+            settings_engines = settings['engines']
+        manifest = None
+        if protected:
+            from searx.network.protected import protected_roster  # pylint: disable=import-outside-toplevel
+
+            settings_engines, manifest = protected_roster(settings_engines)
+        load_engines(settings_engines)
+        initialize_network(settings_engines, settings['outgoing'])
+        if check_network:
+            check_network_configuration()
+        initialize_metrics([engine['name'] for engine in settings_engines], enable_metrics)
+        PROCESSORS.init(settings_engines)
+        if manifest is not None:
+            PROCESSORS.publish(manifest)
 
 
 class Search:
@@ -55,6 +65,20 @@ class Search:
         self.result_container: ResultContainer = ResultContainer()
         self.start_time: float | None = None
         self.actual_timeout: float | None = None
+        self._protection_lock = threading.Lock()
+        self._protection_cancelled = False
+        self._protection_observer = None
+
+    @property
+    def outbound_protection(self):
+        return self.result_container.outbound_protection
+
+    def cancel(self):
+        """Notify this Search's protected worker; never touch its ledger or lock."""
+        with self._protection_lock:
+            self._protection_cancelled = True
+            if self._protection_observer is not None:
+                self._protection_observer.cancel()
 
     def search_external_bang(self) -> bool:
         """Check if there is a external bang.  If yes, update
@@ -75,8 +99,9 @@ class Search:
         return bool(results)
 
     # do search-request
-    def _get_requests(self) -> tuple[list[tuple[str, str, RequestParams]], float]:
-        # init vars
+    def _get_requests(self, processors=None) -> tuple[list[tuple[str, str, RequestParams]], float]:
+        if processors is None:
+            processors = PROCESSORS
         requests: list[tuple[str, str, RequestParams]] = []
 
         # max of all selected engine timeout
@@ -84,7 +109,7 @@ class Search:
 
         # start search-request for all selected engines
         for engineref in self.search_query.engineref_list:
-            processor = PROCESSORS.get(engineref.name)
+            processor = processors.get(engineref.name)
             if not processor:
                 # engine does not exists; not yet or the 'init' method of the
                 # engine has been failed and the engine has not been registered.
@@ -157,10 +182,211 @@ class Search:
                     self.result_container.add_unresponsive_engine(th._engine_name, 'timeout')
                     PROCESSORS[th._engine_name].logger.error('engine timeout')
 
+    def _protected_refs(self, store):
+        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+        from searx.search.models import EngineRef  # pylint: disable=import-outside-toplevel
+
+        registry = [] if isinstance(store, Refusal) else store.manifest['registry']
+        aliases = {alias: entry['engine'] for entry in registry for alias in entry['aliases']}
+        held = {entry['engine'] for entry in registry if entry['profile']['live_hold']}
+        selection: list[tuple[EngineRef, str, str | None]] = [
+            (ref, aliases.get(ref.name, ref.name), None) for ref in self.search_query.engineref_list
+        ]
+        # Rejected selections cannot enter dispatch or echo arbitrary form values.
+        for name in self.search_query.denied_engines or ():
+            label = aliases.get(name, 'unavailable')
+            selection.append((EngineRef(label, 'none'), label, 'capability_refused'))
+        if not selection:
+            selection.append((EngineRef('unavailable', 'none'), 'unavailable', 'capability_refused'))
+        for engineref, label, reason in sorted(selection, key=lambda item: (item[1], item[0].category)):
+            if isinstance(store, Refusal):
+                reason = store.reason
+            elif label in held:
+                reason = 'operator_hold'
+            yield engineref, {
+                'engine': label,
+                'category': engineref.category,
+                'status': 'refused',
+                'reason': reason,
+                'outcome': None,
+                'reservations': 0,
+                'connection_attempts': None,
+                'http_attempts': None,
+                'result_count': None,
+                'elapsed_s': None,
+                'deadline_exceeded': False,
+            }
+
+    def _search_protected(self, store, requests, processors):
+        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+
+        refs = []
+        for engineref, ref in self._protected_refs(store):
+            refs.append(ref)
+            if ref['reason'] is not None:
+                continue
+            processor = processors.get(engineref.name)
+            params = next(
+                (
+                    params
+                    for name, _, params in requests
+                    if name == engineref.name and params['category'] == engineref.category
+                ),
+                None,
+            )
+            if processor is None or not hasattr(processor, 'search_protected'):
+                ref['reason'] = 'capability_refused'
+                continue
+            if processor.suspended_status.is_suspended:
+                ref['reason'] = 'cooldown'
+                continue
+            if params is None:
+                ref.update(status='skipped')
+                continue
+            remaining = self.start_time + self.actual_timeout - default_timer()
+            if remaining <= 0:
+                ref.update(reason='deadline_exceeded', deadline_exceeded=True)
+                continue
+            outcome, observer = self._run_protected_request(store, processor, params)
+            if observer is None:
+                ref.update(reason='cancelled')
+                continue
+            if outcome is None:
+                ref.update(
+                    status='unfinished',
+                    reason='unfinished_attempt',
+                    reservations=observer.reservations,
+                    deadline_exceeded=True,
+                )
+                continue
+            if isinstance(outcome, Refusal):
+                ref['reason'] = outcome.reason
+                if outcome.reason == 'unfinished_attempt':
+                    ref.update(status='unfinished', reservations=observer.reservations, deadline_exceeded=True)
+                continue
+            ref.update(
+                status='admitted',
+                outcome=outcome.outcome,
+                reservations=outcome.reservations,
+                connection_attempts=outcome.connection_attempts,
+                http_attempts=outcome.http_attempts,
+                result_count=outcome.result_count,
+                elapsed_s=outcome.elapsed_s,
+                deadline_exceeded=outcome.deadline_exceeded,
+            )
+            if outcome.outcome in ('ok', 'empty'):
+                processor.extend_container(self.result_container, self.start_time, outcome.results)
+            else:
+                self.result_container.add_unresponsive_engine(engineref.name, outcome.outcome)
+        self._publish_protected_snapshot(store, refs)
+
+    def _run_protected_request(self, store, processor, params):
+        """Own one observer/thread lifecycle without releasing its worker's lock."""
+        from wag_protection import DispatchNotification, Refusal  # pylint: disable=import-outside-toplevel
+
+        completed = []
+        observer = DispatchNotification()
+        with self._protection_lock:
+            if self._protection_cancelled:
+                # No dispatch was scheduled; retain the existing ref-level reason.
+                return None, None
+            self._protection_observer = observer
+
+        def work(processor, params, completed, observer):
+            try:
+                with PROCESSORS.use(processor) as current:
+                    if not current:
+                        completed.append(Refusal('capability_refused'))
+                        return
+                    completed.append(
+                        processor.search_protected(
+                            self.search_query.query,
+                            params,
+                            store,
+                            self.start_time,
+                            self.actual_timeout,
+                            observer=observer,
+                        )
+                    )
+            # Keep arbitrary engine exception text out of machine evidence.
+            except Exception:  # pylint: disable=broad-exception-caught
+                completed.append(Refusal('storage_error'))
+
+        thread = threading.Thread(
+            target=copy_current_request_context(work), args=(processor, params, completed, observer), daemon=True
+        )
+        try:
+            thread.start()
+            thread.join(max(0, self.start_time + self.actual_timeout - default_timer()))
+        except BaseException:
+            observer.notify()
+            raise
+        finally:
+            with self._protection_lock:
+                self._protection_observer = None
+        if thread.is_alive():
+            # Its worker retains the flock/DB and seals unfinished state.
+            return observer.notify(), observer
+        return completed[0], observer
+
+    def _publish_protected_snapshot(self, store, refs):
+        """Publish sealed machine evidence without performing engine work."""
+        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+
+        if all(
+            (ref['status'] == 'admitted' and ref['outcome'] in ('ok', 'empty'))
+            or (ref['status'] == 'skipped' and ref['reason'] is None)
+            for ref in refs
+        ):
+            status = 'complete'
+        elif any(ref['status'] == 'unfinished' for ref in refs):
+            status = 'unfinished'
+        elif any(ref['status'] == 'admitted' for ref in refs):
+            status = 'partial'
+        else:
+            status = 'refused'
+        from searx.network.protected import (  # pylint: disable=import-outside-toplevel
+            protection_descriptor,
+            resolved_config_digest,
+        )
+
+        manifest = protection_descriptor() if isinstance(store, Refusal) else store.manifest
+        self.result_container.set_outbound_protection(
+            {
+                'version': 2,
+                'enabled': True,
+                'contract': 'wag.outbound.v2',
+                'artifact_digest': manifest.get('artifact_digest'),
+                'registry_digest': manifest.get('registry_digest'),
+                'config_digest': (
+                    manifest.get('config_digest')
+                    if isinstance(store, Refusal)
+                    else resolved_config_digest(settings['engines'], settings['outgoing'])
+                ),
+                'status': status,
+                'retryable': status == 'complete',
+                'engines': refs,
+            }
+        )
+
     def search_standard(self):
         """
         Update self.result_container, self.actual_timeout
         """
+        if settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False:
+            from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+            from searx.network.protected import get_store  # pylint: disable=import-outside-toplevel
+
+            store = get_store()
+            if isinstance(store, Refusal):
+                self.actual_timeout = 0
+                self._search_protected(store, [], {})
+            else:
+                with PROCESSORS.selection(store.manifest) as processors:
+                    requests, self.actual_timeout = self._get_requests(processors)
+                    self.actual_timeout = min(self.actual_timeout, 3.0)
+                    self._search_protected(store, requests, processors)
+            return True
         requests, self.actual_timeout = self._get_requests()
 
         # send all search-request
@@ -173,7 +399,9 @@ class Search:
     # do search-request
     def search(self) -> ResultContainer:
         self.start_time = default_timer()
-        if not self.search_external_bang():
+        if self.search_query.denied_engines is not None:
+            self.search_standard()
+        elif not self.search_external_bang():
             if not self.search_answerers():
                 self.search_standard()
         return self.result_container
