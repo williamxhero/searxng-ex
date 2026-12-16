@@ -453,6 +453,35 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
                 with self.assertRaises(ValueError):
                     self._validate(self._manifest())
 
+    def test_noncanonical_member_spellings_are_refused_in_wheel_and_record(self):
+        record = self.site / DIST_INFO / "RECORD"
+        original = self.wheel.read_bytes()
+        for name in ("./module", "pkg//module", "pkg/./module", "pkg/../module", "/module", "pkg/"):
+            with self.subTest(name=name):
+                record.write_bytes(self._record() + (name + ",,\n").encode())
+                with self.assertRaisesRegex(ValueError, "invalid installed record"):
+                    self._validate(self._manifest())
+                record.write_bytes(self._record())
+                with zipfile.ZipFile(self.wheel, "a") as archive:
+                    archive.writestr(name + "/", b"")
+                with self.assertRaisesRegex(ValueError, "invalid wheel payload"):
+                    self._validate(self._manifest())
+                self.wheel.write_bytes(original)
+
+    def test_manifest_file_must_remain_a_regular_file_under_real_directories(self):
+        directory = self.directory / "extra"
+        directory.mkdir()
+        member = directory / "data"
+        member.write_bytes(b"approved")
+        manifest = self._manifest()
+        manifest["files"][str(member.relative_to(WORKSPACE))] = sha256(member.read_bytes()).hexdigest()
+        manifest = self._seal(manifest)
+        self._validate(manifest)
+        moved = directory.rename(self.directory / "moved")
+        directory.symlink_to(moved, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self._validate(manifest)
+
     def test_production_rejects_duplicate_wheel_file_entries(self):
         with zipfile.ZipFile(self.wheel, "a") as archive:
             with self.assertWarns(UserWarning):

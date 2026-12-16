@@ -366,10 +366,12 @@ def _record_digest(value):
 
 
 def _safe_dependency_path(name):
-    path = Path(name)
-    if path.is_absolute() or '..' in path.parts or str(path) != name:
+    # Wheel and RECORD names use slash-separated components. Check the
+    # spelling before joining to the installation root, including empty
+    # components that pathlib would otherwise silently normalise.
+    if any(part in ('', '.', '..') for part in name.split('/')):
         raise ValueError('invalid installed record')
-    return path
+    return name
 
 
 def _installed_path(distribution, name=''):
@@ -398,7 +400,7 @@ def _wheel_payload(path):
                 directory = info.is_dir()
                 name = info.filename[:-1] if directory else info.filename
                 relative = _safe_dependency_path(name)
-                if not name or relative == Path('.') or relative in seen:
+                if relative in seen:
                     raise ValueError('invalid wheel payload')
                 seen.add(relative)
                 file_type = (info.external_attr >> 16) & 0o170000
@@ -540,10 +542,7 @@ def _installed_payload(distribution, launchers, wheel_payload):
         if name in launchers:
             raw_path = launchers[name][0]
         else:
-            relative = _safe_dependency_path(name)
-            raw_path = root / relative
-            if not relative.parts:
-                raise ValueError('invalid installed payload')
+            raw_path = root / _safe_dependency_path(name)
         contents = _read_installed_file(raw_path)
         if name in launchers and contents != launchers[name][1]:
             raise ValueError('installed launcher mismatch')
@@ -729,8 +728,7 @@ def validate_manifest(manifest, root, mode):
         relative = Path(name)
         if relative.is_absolute() or '..' in relative.parts or str(relative) != name or not hex_value(expected, 64):
             raise ValueError('invalid artifact path')
-        file = canonical_path(module_root / relative)
-        if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+        if hashlib.sha256(_read_installed_file(module_root / relative)).hexdigest() != expected:
             raise ValueError('artifact file mismatch')
     required_files = (
         'wag_protection/__init__.py', 'wag_protection/ledger.py', 'wag_protection/contract.py',
