@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 import sysconfig
 import tempfile
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 import zipfile
 
@@ -77,6 +77,28 @@ class InstalledFileReadTest(TestCase):
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     contract._read_installed_file(path)
 
+    @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
+    def test_stream_creation_failure_closes_file_and_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            member = Path(directory).resolve() / "module"
+            member.write_bytes(b"content")
+            opened = []
+            real_open = os.open
+
+            def remember_open(*args, **kwargs):
+                fd = real_open(*args, **kwargs)
+                opened.append(fd)
+                return fd
+
+            with patch.object(os, "open", side_effect=remember_open), patch.object(io, "FileIO", side_effect=OSError):
+                with self.assertRaises(ValueError):
+                    contract._read_installed_file(member)
+            self.assertEqual(len(opened), len(member.parts))
+            for fd in set(opened):
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+
+    @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
     def test_replacement_between_stat_and_open(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

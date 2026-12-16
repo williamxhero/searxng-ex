@@ -505,17 +505,20 @@ def _read_installed_file(path):
         try:
             for component in parts[1:-1]:
                 child = os.open(component, flags, dir_fd=parent)
-                os.close(parent)
-                parent = child
+                previous, parent = parent, child
+                os.close(previous)
             before = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError('invalid installed payload')
             fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-            with os.fdopen(fd, 'rb') as stream:
+            try:
                 opened = os.fstat(fd)
                 if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
                     raise ValueError('invalid installed payload')
-                return stream.read()
+                with io.FileIO(fd, 'rb', closefd=False) as stream:
+                    return stream.read()
+            finally:
+                os.close(fd)
         finally:
             os.close(parent)
     except OSError as error:
