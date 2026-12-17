@@ -12,6 +12,7 @@ from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
 from httpx import HTTPError
 
+from searx import get_setting
 from searx.data.core import get_cache, log
 from searx.network import get as http_get
 
@@ -45,6 +46,10 @@ class TrackerPatternsDB:
         self.cache = get_cache()
 
     def init(self):
+        # Rule-list downloads are outside an approved engine dispatch. Cached
+        # rules remain readable without marking the cache as freshly loaded.
+        if get_setting("outgoing.wag_protection.enabled", False) is not False:
+            return
         if self.cache.properties("tracker_patterns loaded") != "OK":
             # To avoid parallel initializations, the property is set first
             self.cache.properties.set("tracker_patterns loaded", "OK")
