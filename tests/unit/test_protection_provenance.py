@@ -256,8 +256,9 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
         interpreter.symlink_to(Path(sys.executable).resolve())
         with patch.object(sys, "executable", str(interpreter)):
             manifest = self._console_manifest()
-            with patch.object(sysconfig, "get_path", return_value=str(self.directory / "base-bin")), patch.object(
-                sys, "prefix", sys.base_prefix
+            with (
+                patch.object(sysconfig, "get_path", return_value=str(self.directory / "base-bin")),
+                patch.object(sys, "prefix", sys.base_prefix),
             ):
                 self.assertEqual(self._validate(manifest), manifest)
 
@@ -271,11 +272,14 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
         self.addCleanup(os.chdir, previous)
         relative = importlib.metadata.PathDistribution(Path(DIST_INFO))
         patched = importlib.metadata.distribution
-        with patch.object(
-            importlib.metadata,
-            "distribution",
-            side_effect=lambda name: relative if name == DIST_NAME else patched(name),
-        ), patch.object(sysconfig, "get_path", return_value=str(self.scripts)):
+        with (
+            patch.object(
+                importlib.metadata,
+                "distribution",
+                side_effect=lambda name: relative if name == DIST_NAME else patched(name),
+            ),
+            patch.object(sysconfig, "get_path", return_value=str(self.scripts)),
+        ):
             self.assertEqual(self._validate(manifest), manifest)
 
     def test_production_accepts_console_launcher_with_empty_defaults(self):
