@@ -3,6 +3,7 @@
 
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
+from searx import settings
 from searx.exceptions import SearxParameterException
 from searx.webutils import VALID_LANGUAGE_CODE
 from searx.query import RawTextQuery
@@ -169,6 +170,29 @@ def get_engineref_from_category_list(  # pylint: disable=invalid-name
     return result
 
 
+def _category_requested(form):
+    return any(
+        (key == 'categories' and value.strip()) or (key.startswith('category_') and value != 'off')
+        for key, value in form.items()
+    )
+
+
+def _protected_selection(preferences, value):
+    """An explicit protected selection must never broaden to a default pool."""
+    names = list(dict.fromkeys(name.strip() for name in value.split(',') if name.strip()))
+    if not names or len(names) > 64 or "categories" in preferences.cfg.lock:
+        return [], ['']
+    selected = []
+    denied = []
+    for name in names:
+        engine = engines.get(name)
+        if engine is None:
+            denied.append(name)
+        else:
+            selected.append(EngineRef(name, engine.categories[0]))
+    return selected, denied
+
+
 def parse_generic(preferences: Preferences, form: Dict[str, str], disabled_engines: List[str]) -> List[EngineRef]:
     query_engineref_list = []
     query_categories = []
@@ -200,6 +224,10 @@ def parse_generic(preferences: Preferences, form: Dict[str, str], disabled_engin
         if not query_categories:
             # and neither "categories" parameter nor "category_*"" parameters in the form
             # -> get the categories from the preferences (the cookies or the settings)
+            if settings['outgoing'].get('wag_protection', {}).get(
+                'enabled', False
+            ) is not False and _category_requested(form):
+                return []
             query_categories = get_selected_categories(preferences, None)
 
         # using all engines for that search, which are
@@ -266,13 +294,17 @@ def get_search_query_from_webapp(
     if query_lang == 'auto':
         query_lang = preferences.client.locale_tag or 'all'
 
-    if not "categories" in preferences.cfg.lock and raw_text_query.specific:
-        # if engines are calculated from query,
-        # set categories by using that information
+    denied = []
+    protected = settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False
+    explicit = protected and ('engines' in form or raw_text_query.specific or _category_requested(form))
+    if protected and 'engines' in form:
+        query_engineref_list, denied = _protected_selection(preferences, form['engines'])
+    elif raw_text_query.specific and "categories" not in preferences.cfg.lock:
         query_engineref_list = raw_text_query.enginerefs
+        denied = raw_text_query.denied_engines
+    elif explicit and "categories" in preferences.cfg.lock:
+        query_engineref_list = []
     else:
-        # otherwise, using defined categories to
-        # calculate which engines should be used
         query_engineref_list = parse_generic(preferences, form, disabled_engines)
 
     query_engineref_list = deduplicate_engineref_list(query_engineref_list)
@@ -280,6 +312,10 @@ def get_search_query_from_webapp(
         query_engineref_list, preferences
     )
 
+    if protected:
+        denied.extend(ref.name for ref in query_engineref_list_unknown + query_engineref_list_notoken)
+        if len(query_engineref_list) + len(denied) > 64 or not (query_engineref_list or denied):
+            query_engineref_list, denied = [], ['']
     return (
         SearchQuery(
             query,
@@ -291,6 +327,7 @@ def get_search_query_from_webapp(
             query_timeout,
             external_bang=external_bang,
             engine_data=engine_data,
+            denied_engines=denied if explicit or denied else None,
             redirect_to_first_result=redirect_to_first_result,
         ),
         raw_text_query,
