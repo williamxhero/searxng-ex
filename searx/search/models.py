@@ -40,9 +40,11 @@ class SearchQuery:
         external_bang: str | None = None,
         engine_data: dict[str, dict[str, str]] | None = None,
         redirect_to_first_result: bool | None = None,
+        denied_engines: list[str] | None = None,
     ):  # pylint:disable=too-many-arguments
         self.query = query
         self.engineref_list = engineref_list
+        self.denied_engines = denied_engines
         self.lang = lang
         self.safesearch: typing.Literal[0, 1, 2] = safesearch
         self.pageno = pageno
@@ -80,6 +82,7 @@ class SearchQuery:
         return (
             self.query == other.query
             and self.engineref_list == other.engineref_list
+            and self.denied_engines == other.denied_engines
             and self.lang == other.lang
             and self.safesearch == other.safesearch
             and self.pageno == other.pageno
@@ -94,6 +97,7 @@ class SearchQuery:
             (
                 self.query,
                 tuple(self.engineref_list),
+                tuple(self.denied_engines) if self.denied_engines is not None else None,
                 self.lang,
                 self.safesearch,
                 self.pageno,
@@ -116,4 +120,5 @@ class SearchQuery:
             self.external_bang,
             self.engine_data,
             self.redirect_to_first_result,
+            list(self.denied_engines) if self.denied_engines is not None else None,
         )
