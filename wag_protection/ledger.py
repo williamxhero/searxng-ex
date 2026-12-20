@@ -1416,6 +1416,26 @@ class _ProductionMaintenanceSession:
             raise ProtectionError("evidence_unknown")
         return now
 
+    def clock_reanchor_poison(self):
+        """Return only clock-error poison rows from the unchanged bound ledger snapshot."""
+        self._check_owner()
+        try:
+            with self._store._locked(readonly=True) as db:
+                if (db.execute("SELECT id FROM state").fetchone()[0] != self._identity
+                        or _recovery_snapshot(db) != self._snapshot):
+                    raise ProtectionError("evidence_unknown")
+                rows = tuple(
+                    (row["rowid"], row["reason"])
+                    for row in db.execute("SELECT rowid,reason FROM poison ORDER BY rowid")
+                )
+        except ProtectionError:
+            raise
+        except (OSError, sqlite3.Error):
+            raise ProtectionError("storage_error") from None
+        if not rows or any(reason != "clock_error" for _, reason in rows):
+            raise ProtectionError("evidence_unknown")
+        return tuple(PoisonSelection(rowid, reason) for rowid, reason in rows)
+
     def seal(self, *, clear_poison=()):
         self._check_owner()
         if self._proof is not None or self._used:

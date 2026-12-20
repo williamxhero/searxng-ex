@@ -3126,7 +3126,9 @@ class SystemdWitnessContractTest(unittest.TestCase):
                     decision="clock_reanchor",
                 )
                 self.assertNotIsInstance(session, self_api.Refusal)
-                proof = session.seal(clear_poison=(self_api.PoisonSelection(1, "clock_error"),))
+                selections = session.clock_reanchor_poison()
+                self.assertEqual(selections, (self_api.PoisonSelection(1, "clock_error"),))
+                proof = session.seal(clear_poison=selections)
                 result = self_api.recover(
                     root,
                     authorization="synthetic:isolated-production-proof",
@@ -3216,6 +3218,66 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "identity_error")
                 session.close()
                 with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM recoveries").fetchone()[0], 0)
+
+    def test_clock_reanchor_selection_refuses_mixed_poison_without_writes(self):
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-proof-poison-fixture"
+            engines = registry()
+            now = {
+                "wall": 21500.0,
+                "mono": 1050.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            with sqlite3.connect(root / "ledger.sqlite") as db:
+                db.execute("INSERT INTO poison(rowid,reason) VALUES (1,'clock_error')")
+                db.execute("INSERT INTO poison(rowid,reason) VALUES (2,'legacy_reason')")
+            units = ledger.PRODUCTION_SENDER_UNITS
+            snapshots = [
+                {
+                    "unit": unit,
+                    "load": "masked",
+                    "active": "inactive",
+                    "sub": "dead",
+                    "pid": 0,
+                    "cgroup": "",
+                    "masked": True,
+                }
+                for unit in units
+            ]
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(
+                    ledger, "_read_systemd_unit_snapshot", side_effect=list(itertools.chain(snapshots, snapshots))
+                ),
+                patch.object(ledger, "_systemd_processes", return_value=()),
+                patch.object(ledger, "_systemd_process", return_value=None),
+                patch.object(ledger, "_clock", return_value=dict(now)),
+            ):
+                session = self_api.begin_production_maintenance(
+                    root,
+                    manifest=manifest,
+                    authorization="synthetic:mixed-poison",
+                    decision="clock_reanchor",
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                with self.assertRaises(self_api.ProtectionError) as caught:
+                    session.clock_reanchor_poison()
+                self.assertEqual(caught.exception.reason, "evidence_unknown")
+                session.close()
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM poison").fetchone()[0], 2)
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM recoveries").fetchone()[0], 0)
 
     def test_production_proof_refuses_restarted_unit_or_new_sender_process(self):
