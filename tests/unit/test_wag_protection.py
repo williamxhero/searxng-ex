@@ -2982,6 +2982,15 @@ class SystemdWitnessContractTest(unittest.TestCase):
             self.assertIn("web-access-unexpected.service", _read_systemd_unit_inventory())
             self.assertEqual(run.call_args.kwargs["timeout"], 3)
             self.assertTrue(run.call_args.kwargs["check"])
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout=output(), stderr=""),
+                subprocess.CompletedProcess(
+                    [], 0, stdout=output(extra=("web-access-transient.service",)), stderr=""
+                ),
+            ]
+            self.assertIn(
+                "web-access-transient.service", _read_systemd_unit_inventory()
+            )
 
     def test_timer_cgroup_is_empty_but_service_cgroup_must_be_unique(self):
         from wag_protection.ledger import _validate_systemd_unit_inventory
