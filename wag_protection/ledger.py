@@ -1089,9 +1089,10 @@ def _read_systemd_unit_inventory():
             _SYSTEMD_RELEVANT_PREFIXES
         ):
             units.add(unit)
-    if units != set(PRODUCTION_SENDER_UNITS):
+    required = set(PRODUCTION_SENDER_UNITS)
+    if not required.issubset(units):
         raise ValueError("incomplete systemd unit inventory")
-    return PRODUCTION_SENDER_UNITS
+    return tuple(sorted(units))
 
 
 def _systemd_processes(cgroups):

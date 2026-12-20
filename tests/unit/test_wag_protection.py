@@ -2979,8 +2979,7 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 stdout=output(extra=("web-access-unexpected.service",)),
                 stderr="",
             )
-            with self.assertRaises(ValueError):
-                _read_systemd_unit_inventory()
+            self.assertIn("web-access-unexpected.service", _read_systemd_unit_inventory())
             self.assertEqual(run.call_args.kwargs["timeout"], 3)
             self.assertTrue(run.call_args.kwargs["check"])
 
