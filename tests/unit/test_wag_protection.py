@@ -2985,7 +2985,10 @@ class SystemdWitnessContractTest(unittest.TestCase):
             run.side_effect = [
                 subprocess.CompletedProcess([], 0, stdout=output(), stderr=""),
                 subprocess.CompletedProcess(
-                    [], 0, stdout=output(extra=("web-access-transient.service",)), stderr=""
+                    [],
+                    0,
+                    stdout=output(extra=("web-access-transient.service",)),
+                    stderr="",
                 ),
             ]
             self.assertIn(
