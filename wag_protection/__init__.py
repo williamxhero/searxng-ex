@@ -3,12 +3,19 @@
 
 from .contract import (
     CONTRACT, VERSION, EngineFailure, EngineOutcome, ProtectionError, Refusal, validate_settings,
-    MaintenanceCapability, PoisonSelection, RecoveryProofV1, RecoveryResult, SenderBinding,
+    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, SenderBinding,
 )
-from .ledger import DispatchNotification, initialize_fixture, migrate_legacy, open_store, recover
+from .ledger import (
+    DispatchNotification,
+    begin_production_maintenance,
+    initialize_fixture,
+    migrate_legacy,
+    open_store,
+    recover,
+)
 
 __all__ = [
     'CONTRACT', 'VERSION', 'EngineFailure', 'EngineOutcome', 'ProtectionError', 'Refusal',
     'DispatchNotification', 'initialize_fixture', 'migrate_legacy', 'open_store', 'recover', 'validate_settings',
-    'MaintenanceCapability', 'PoisonSelection', 'RecoveryProofV1', 'RecoveryResult', 'SenderBinding',
+    'MaintenanceCapability', 'PoisonSelection', 'ProductionRecoveryProof', 'RecoveryProofV1', 'RecoveryResult', 'SenderBinding', 'begin_production_maintenance',
 ]
