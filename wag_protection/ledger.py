@@ -1066,29 +1066,34 @@ _SYSTEMD_RELEVANT_PREFIXES = ("searxng", "web-access", "wag-")
 
 
 def _read_systemd_unit_inventory():
-    result = subprocess.run(
-        ["/usr/bin/systemctl", "list-unit-files", "--no-pager", "--no-legend"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        timeout=3,
-        check=True,
-        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"},
-        close_fds=True,
+    commands = (
+        ("list-unit-files", "--no-pager", "--no-legend"),
+        ("list-units", "--all", "--type=service,timer", "--no-pager", "--no-legend"),
     )
     units = set()
-    for line in result.stdout.splitlines():
-        columns = line.split()
-        if len(columns) < 2:
-            raise ValueError("invalid systemd unit inventory")
-        unit = columns[0]
-        if unit.endswith((".service", ".timer")) and unit.startswith(
-            _SYSTEMD_RELEVANT_PREFIXES
-        ):
-            units.add(unit)
+    for command in commands:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", *command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            timeout=3,
+            check=True,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"},
+            close_fds=True,
+        )
+        for line in result.stdout.splitlines():
+            columns = line.split()
+            if len(columns) < 2:
+                raise ValueError("invalid systemd unit inventory")
+            unit = columns[0]
+            if unit.endswith((".service", ".timer")) and unit.startswith(
+                _SYSTEMD_RELEVANT_PREFIXES
+            ):
+                units.add(unit)
     required = set(PRODUCTION_SENDER_UNITS)
     if not required.issubset(units):
         raise ValueError("incomplete systemd unit inventory")
