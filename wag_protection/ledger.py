@@ -28,7 +28,7 @@ from .contract import (
     CALLERS, OUTCOMES, PHASES, REASONS, PRODUCTION_ROOT, VERSION,
     EngineFailure, EngineOutcome, ProtectionError, Refusal, canonical_json, canonical_path, finite,
     hex_value, json_digest, load_json, validate_evidence, validate_manifest, validate_registry,
-    MaintenanceCapability, PoisonSelection, RecoveryProofV1, RecoveryResult, SenderBinding,
+    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, SenderBinding,
     RECOVERY_DECISIONS, recovery_authorization, _MAINTENANCE_TOKEN,
 )
 
@@ -1001,6 +1001,17 @@ def _recovery_files(store):
                  for info in (_secure(path, store.manifest, directory),))
 
 
+def _recovery_identity_bytes(store):
+    paths = (store.root / "identity", Path(str(store.root) + ".identity"))
+    values = []
+    for path in paths:
+        _secure(path, store.manifest)
+        value = path.read_bytes()
+        if len(value) > 256:
+            raise ProtectionError("identity_error")
+        values.append(value)
+    return tuple(values)
+
 def _recovery_snapshot(db):
     return canonical_json({name: [tuple(row) for row in db.execute(f'SELECT rowid,* FROM {name} ORDER BY rowid')]
                            for name in sorted(TABLES)})
@@ -1042,6 +1053,420 @@ os.read(0, 1)
 os._exit(0)
 '''
 
+
+PRODUCTION_SENDER_UNITS = (
+    "searxng.service",
+    "web-access-gateway.service",
+    "searxng-healthcheck.service",
+    "searxng-healthcheck.timer",
+    "web-access-healthcheck.service",
+)
+_SYSTEMD_RELEVANT_PREFIXES = ("searxng", "web-access", "wag-")
+
+
+def _read_systemd_unit_inventory():
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "list-unit-files", "--no-pager", "--no-legend"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        timeout=3,
+        check=True,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"},
+        close_fds=True,
+    )
+    units = set()
+    for line in result.stdout.splitlines():
+        columns = line.split()
+        if len(columns) < 2:
+            raise ValueError("invalid systemd unit inventory")
+        unit = columns[0]
+        if unit.endswith((".service", ".timer")) and unit.startswith(
+            _SYSTEMD_RELEVANT_PREFIXES
+        ):
+            units.add(unit)
+    if units != set(PRODUCTION_SENDER_UNITS):
+        raise ValueError("incomplete systemd unit inventory")
+    return PRODUCTION_SENDER_UNITS
+
+
+def _systemd_processes(cgroups):
+    if type(cgroups) is not tuple or not cgroups or len(set(cgroups)) != len(cgroups):
+        raise ValueError("invalid systemd cgroups")
+    result = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        pid = int(entry.name)
+        try:
+            lines = (entry / "cgroup").read_text(encoding="ascii").splitlines()
+            raw_stat = (entry / "stat").read_text(encoding="ascii")
+        except FileNotFoundError:
+            continue
+        if not raw_stat or ")" not in raw_stat:
+            raise ValueError("invalid process identity")
+        tail = raw_stat.rsplit(")", 1)[1].split()
+        if len(tail) <= 19:
+            raise ValueError("invalid process identity")
+        start_ticks = int(tail[19], 10)
+        matches = [
+            cg
+            for cg in cgroups
+            if any(
+                line.rpartition(":")[2] == cg
+                or line.rpartition(":")[2].startswith(cg + "/")
+                for line in lines
+            )
+        ]
+        if len(matches) > 1:
+            raise ValueError("ambiguous process cgroup")
+        if matches:
+            result.append((pid, start_ticks, matches[0]))
+    return tuple(sorted(result))
+
+
+def _systemd_process(pid):
+    try:
+        stat_line = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    except FileNotFoundError:
+        return None
+    if ")" not in stat_line:
+        raise ValueError("invalid process identity")
+    fields = stat_line.rsplit(")", 1)[1].split()
+    if len(fields) <= 19:
+        raise ValueError("invalid process identity")
+    return int(fields[19], 10)
+
+
+_SYSTEMD_SNAPSHOT_FIELDS = frozenset(
+    {
+        "Id",
+        "LoadState",
+        "ActiveState",
+        "SubState",
+        "MainPID",
+        "ControlGroup",
+        "UnitFileState",
+    }
+)
+_SYSTEMD_SNAPSHOT_KEYS = frozenset(
+    {"unit", "load", "active", "sub", "pid", "cgroup", "masked"}
+)
+
+
+def _parse_systemd_unit_snapshot(unit, output):
+    """Parse one bounded systemd show response without accepting missing or duplicate fields."""
+    if (
+        type(unit) is not str
+        or not unit
+        or len(unit) > 255
+        or any(
+            char
+            not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@_.:-"
+            for char in unit
+        )
+        or type(output) is not str
+        or len(output.encode("utf-8")) > 8192
+    ):
+        raise ValueError("invalid systemd snapshot")
+    fields = {}
+    for line in output.splitlines():
+        if not line or "=" not in line:
+            raise ValueError("invalid systemd snapshot")
+        key, value = line.split("=", 1)
+        if key not in _SYSTEMD_SNAPSHOT_FIELDS or key in fields:
+            raise ValueError("invalid systemd snapshot")
+        fields[key] = value
+    if set(fields) != _SYSTEMD_SNAPSHOT_FIELDS or fields["Id"] != unit:
+        raise ValueError("invalid systemd snapshot")
+    try:
+        pid = int(fields["MainPID"], 10)
+    except (ValueError, TypeError):
+        raise ValueError("invalid systemd snapshot") from None
+    cgroup = fields["ControlGroup"]
+    expected_cgroup = (
+        ""
+        if unit.endswith(".timer") or fields["LoadState"] == "masked"
+        else "/system.slice/" + unit
+    )
+    if pid < 0 or ".." in Path(cgroup).parts or cgroup != expected_cgroup:
+        raise ValueError("invalid systemd snapshot")
+    return {
+        "unit": unit,
+        "load": fields["LoadState"],
+        "active": fields["ActiveState"],
+        "sub": fields["SubState"],
+        "pid": pid,
+        "cgroup": cgroup,
+        "masked": fields["UnitFileState"] in ("masked", "masked-runtime"),
+    }
+
+
+def _validate_systemd_unit_inventory(expected_units, snapshots):
+    """Require a complete, unique and fully stopped/masked systemd unit inventory."""
+    if (
+        type(expected_units) is not tuple
+        or not expected_units
+        or any(type(unit) is not str or not unit for unit in expected_units)
+        or len(set(expected_units)) != len(expected_units)
+        or type(snapshots) is not list
+        or len(snapshots) != len(expected_units)
+    ):
+        return False
+    by_unit = {}
+    cgroups = set()
+    for snapshot in snapshots:
+        if type(snapshot) is not dict or set(snapshot) != _SYSTEMD_SNAPSHOT_KEYS:
+            return False
+        unit = snapshot["unit"]
+        cgroup = snapshot["cgroup"]
+        expected_cgroup = (
+            ""
+            if type(unit) is str
+            and (unit.endswith(".timer") or snapshot["load"] == "masked")
+            else ("/system.slice/" + unit if type(unit) is str else None)
+        )
+        if (
+            type(unit) is not str
+            or unit in by_unit
+            or type(cgroup) is not str
+            or cgroup != expected_cgroup
+            or (cgroup and cgroup in cgroups)
+            or type(snapshot["pid"]) is not int
+            or type(snapshot["masked"]) is not bool
+        ):
+            return False
+        by_unit[unit] = snapshot
+        if cgroup:
+            cgroups.add(cgroup)
+    if set(by_unit) != set(expected_units):
+        return False
+    return all(
+        snapshot["load"] in ("loaded", "masked")
+        and snapshot["active"] == "inactive"
+        and snapshot["sub"] == "dead"
+        and snapshot["pid"] == 0
+        and snapshot["masked"]
+        and snapshot["cgroup"]
+        == (
+            ""
+            if unit.endswith(".timer") or snapshot["load"] == "masked"
+            else "/system.slice/" + unit
+        )
+        for unit, snapshot in by_unit.items()
+    )
+
+
+def _read_systemd_unit_snapshot(unit):
+    """Read one unit through the system systemd client with fixed environment and a hard timeout."""
+    result = subprocess.run(
+        [
+            "/usr/bin/systemctl",
+            "show",
+            "--no-pager",
+            "--property=Id,LoadState,ActiveState,SubState,MainPID,ControlGroup,UnitFileState",
+            unit,
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        timeout=3,
+        check=True,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"},
+        close_fds=True,
+    )
+    return _parse_systemd_unit_snapshot(unit, result.stdout)
+
+
+class _ProductionMaintenanceSession:
+    """Single-process witness for a closed, stopped systemd sender inventory."""
+
+    def __init__(self, root, *, manifest, authorization, decision):
+        if (
+            not recovery_authorization(authorization)
+            or decision != "clock_reanchor"
+            or type(decision) is not str
+        ):
+            raise ProtectionError("capability_refused")
+        root = canonical_path(root)
+        if root != PRODUCTION_ROOT or os.geteuid() != 0:
+            raise ProtectionError("capability_refused")
+        approved = validate_manifest(manifest, root, "production")
+        self._manifest_json = canonical_json(approved)
+        self._manifest = _freeze_manifest(approved)
+        self._store = Store(root, approved, "production")
+        try:
+            self._boot = (
+                Path("/proc/sys/kernel/random/boot_id")
+                .read_text(encoding="ascii")
+                .strip()
+            )
+            self._issued = _clock()
+            self._units = _read_systemd_unit_inventory()
+            self._before_units = tuple(
+                _read_systemd_unit_snapshot(unit) for unit in self._units
+            )
+            if any(
+                snapshot["load"] not in ("loaded", "masked")
+                for snapshot in self._before_units
+            ):
+                raise ProtectionError("evidence_unknown")
+            cgroups = tuple(
+                snapshot["cgroup"]
+                for snapshot in self._before_units
+                if snapshot["cgroup"]
+            )
+            self._before_processes = _systemd_processes(cgroups) if cgroups else ()
+            captured = {(pid, cgroup) for pid, _, cgroup in self._before_processes}
+            if any(
+                snapshot["pid"]
+                and (snapshot["pid"], snapshot["cgroup"]) not in captured
+                for snapshot in self._before_units
+            ):
+                raise ProtectionError("evidence_unknown")
+            self._files = _recovery_files(self._store)
+            with self._store._locked(readonly=True) as db:
+                self._identity = db.execute("SELECT id FROM state").fetchone()[0]
+                self._snapshot = _recovery_snapshot(db)
+                self._identity_files = _recovery_identity_bytes(self._store)
+        except ProtectionError:
+            raise
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            raise ProtectionError("evidence_unknown") from None
+        if (
+            not _valid_clock(self._issued)
+            or self._issued["boot"] != self._boot
+            or not self._before_units
+        ):
+            raise ProtectionError("evidence_unknown")
+        self._authorization = authorization
+        self._decision = decision
+        self._proof = None
+        self._capability = None
+        self._used = False
+        self._closed = False
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
+
+    def _check_owner(self):
+        if (
+            type(self) is not _ProductionMaintenanceSession
+            or self._pid != os.getpid()
+            or self._thread != threading.get_ident()
+            or self._closed
+        ):
+            raise ProtectionError("capability_refused")
+
+    def __enter__(self):
+        self._check_owner()
+        return self
+
+    def __exit__(self, *unused):
+        self.close()
+
+    def _validate_stopped(self, db=None):
+        if (
+            Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+            != self._boot
+        ):
+            raise ProtectionError("evidence_unknown")
+        if _read_systemd_unit_inventory() != self._units:
+            raise ProtectionError("evidence_unknown")
+        snapshots = tuple(_read_systemd_unit_snapshot(unit) for unit in self._units)
+        if not _validate_systemd_unit_inventory(self._units, list(snapshots)):
+            raise ProtectionError("evidence_unknown")
+        cgroups = tuple(
+            snapshot["cgroup"] for snapshot in snapshots if snapshot["cgroup"]
+        )
+        if cgroups and _systemd_processes(cgroups):
+            raise ProtectionError("evidence_unknown")
+        for pid, _, _ in self._before_processes:
+            if _systemd_process(pid) is not None:
+                raise ProtectionError("evidence_unknown")
+        if self._files != _recovery_files(
+            self._store
+        ) or self._identity_files != _recovery_identity_bytes(self._store):
+            raise ProtectionError("identity_error")
+        if db is None:
+            with self._store._locked(readonly=True) as locked_db:
+                if (
+                    locked_db.execute("SELECT id FROM state").fetchone()[0]
+                    != self._identity
+                    or _recovery_snapshot(locked_db) != self._snapshot
+                ):
+                    raise ProtectionError("evidence_unknown")
+        elif (
+            db.execute("SELECT id FROM state").fetchone()[0] != self._identity
+            or _recovery_snapshot(db) != self._snapshot
+        ):
+            raise ProtectionError("evidence_unknown")
+        now = _clock()
+        if (
+            not _valid_clock(now)
+            or now["boot"] != self._boot
+            or now["mono"] < self._issued["mono"]
+        ):
+            raise ProtectionError("evidence_unknown")
+        return now
+
+    def seal(self, *, clear_poison=()):
+        self._check_owner()
+        if self._proof is not None or self._used:
+            raise ProtectionError("capability_refused")
+        if (
+            type(clear_poison) is not tuple
+            or len(clear_poison) > 64
+            or any(type(item) is not PoisonSelection for item in clear_poison)
+            or len({item.rowid for item in clear_poison}) != len(clear_poison)
+        ):
+            raise ProtectionError("capability_refused")
+        self._validate_stopped()
+        capability = MaintenanceCapability(
+            self._authorization,
+            self._decision,
+            self._store.root,
+            self._boot,
+            self._issued["mono"],
+            self._issued["mono"] + 300,
+            clear_poison,
+            _MAINTENANCE_TOKEN,
+        )
+        self._capability = capability
+        self._proof = ProductionRecoveryProof(
+            1,
+            capability,
+            self._manifest,
+            self._units,
+            self._before_processes,
+            self,
+            _MAINTENANCE_TOKEN,
+        )
+        return self._proof
+
+    def close(self):
+        self._check_owner()
+        self._closed = True
+
+
+def begin_production_maintenance(root, *, manifest, authorization, decision):
+    """Begin an in-process proof session before stopping any production sender units."""
+    try:
+        return _ProductionMaintenanceSession(
+            root,
+            manifest=manifest,
+            authorization=authorization,
+            decision=decision,
+        )
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return Refusal("evidence_unknown")
 
 class _SyntheticMaintenanceSession:
     """Private disposable fixture owner, not a production sender-set witness."""
@@ -1221,44 +1646,97 @@ class _SyntheticMaintenanceSession:
         self._closed = True
 
 
-def _recovery_witness(root, authorization, decision, proof):
-    if type(proof) is not RecoveryProofV1 or type(proof._witness) is not _SyntheticMaintenanceSession:
-        raise ProtectionError('capability_refused')
+def _recovery_witness(root, authorization, decision, proof, *, db=None):
+    if type(proof) is ProductionRecoveryProof:
+        if type(proof._witness) is not _ProductionMaintenanceSession:
+            raise ProtectionError("capability_refused")
+        session = proof._witness
+        _ProductionMaintenanceSession._check_owner(session)
+        if (
+            session._store.root != PRODUCTION_ROOT
+            or session._store.manifest.get("mode") != "production"
+        ):
+            raise ProtectionError("identity_error")
+        capability = proof.capability
+        if (
+            session._proof is not proof
+            or type(capability) is not MaintenanceCapability
+            or session._capability is not capability
+            or session._used
+            or capability._issuance is not _MAINTENANCE_TOKEN
+            or type(proof.version) is not int
+            or proof.version != 1
+            or proof._issuance is not _MAINTENANCE_TOKEN
+            or authorization != capability.authorization
+            or decision != capability.decision
+            or decision != "clock_reanchor"
+            or root != PRODUCTION_ROOT
+            or proof.sender_units != session._units
+            or proof.sender_processes != session._before_processes
+            or proof.approved_manifest is not session._manifest
+        ):
+            raise ProtectionError("capability_refused")
+        now = session._validate_stopped(db)
+        if (
+            capability.root != PRODUCTION_ROOT
+            or capability.boot != session._boot
+            or not capability.issued_mono <= now["mono"] < capability.deadline_mono
+        ):
+            raise ProtectionError("evidence_unknown")
+        return session, session._store, now
+    if (
+        type(proof) is not RecoveryProofV1
+        or type(proof._witness) is not _SyntheticMaintenanceSession
+    ):
+        raise ProtectionError("capability_refused")
     session = proof._witness
     _SyntheticMaintenanceSession._check_owner(session)
     capability = proof.capability
-    if (session._proof is not proof or type(capability) is not MaintenanceCapability
-            or session._capability is not capability or session._used or capability._issuance is not _MAINTENANCE_TOKEN
-            or type(proof.version) is not int or proof.version != 1
-            or authorization != capability.authorization or decision != capability.decision):
-        raise ProtectionError('capability_refused')
+    if (
+        session._proof is not proof
+        or type(capability) is not MaintenanceCapability
+        or session._capability is not capability
+        or session._used
+        or capability._issuance is not _MAINTENANCE_TOKEN
+        or type(proof.version) is not int
+        or proof.version != 1
+        or authorization != capability.authorization
+        or decision != capability.decision
+    ):
+        raise ProtectionError("capability_refused")
     if root != capability.root:
-        raise ProtectionError('identity_error')
+        raise ProtectionError("identity_error")
     if proof.approved_manifest is not session._manifest:
-        raise ProtectionError('provenance_error')
+        raise ProtectionError("provenance_error")
     now = _clock()
-    if (not _valid_clock(now) or now['boot'] != capability.boot
-            or not capability.issued_mono <= now['mono'] < capability.deadline_mono):
-        raise ProtectionError('evidence_unknown')
-    if (type(proof.sender_bindings) is not tuple or not 1 <= len(proof.sender_bindings) <= 64
-            or len(proof.sender_bindings) != len(session._records)):
-        raise ProtectionError('evidence_unknown')
+    if (
+        not _valid_clock(now)
+        or now["boot"] != capability.boot
+        or not capability.issued_mono <= now["mono"] < capability.deadline_mono
+    ):
+        raise ProtectionError("evidence_unknown")
+    if (
+        type(proof.sender_bindings) is not tuple
+        or not 1 <= len(proof.sender_bindings) <= 64
+        or len(proof.sender_bindings) != len(session._records)
+    ):
+        raise ProtectionError("evidence_unknown")
     for binding, record in zip(proof.sender_bindings, session._records):
         if (
             type(binding) is not SenderBinding
-            or record['binding'] is not binding
+            or record["binding"] is not binding
             or binding._issuance is not _MAINTENANCE_TOKEN
-            or binding.boot != now['boot']
-            or not record['reaped']
-            or record['pidfd'] is None
-                or not select.select([record['pidfd']], [], [], 0)[0]):
-            raise ProtectionError('evidence_unknown')
-    approved = validate_manifest(load_json(session._manifest_json), root, 'synthetic')
-    store = Store(root, approved, 'synthetic')
+            or binding.boot != now["boot"]
+            or not record["reaped"]
+            or record["pidfd"] is None
+            or not select.select([record["pidfd"]], [], [], 0)[0]
+        ):
+            raise ProtectionError("evidence_unknown")
+    approved = validate_manifest(load_json(session._manifest_json), root, "synthetic")
+    store = Store(root, approved, "synthetic")
     if _recovery_files(store) != session._files:
-        raise ProtectionError('identity_error')
+        raise ProtectionError("identity_error")
     return session, store, now
-
 
 def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal:
     """Audited synthetic-only maintenance. Never returns a sending permit."""
@@ -1267,13 +1745,15 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
         return Refusal('capability_refused')
     try:
         root = canonical_path(root)
-        # No production sender-set witness is approved. Do not open live state.
         if root == PRODUCTION_ROOT or PRODUCTION_ROOT in root.parents:
-            return Refusal('evidence_unknown')
+            if type(proof) is not ProductionRecoveryProof or root != PRODUCTION_ROOT:
+                return Refusal('evidence_unknown')
+        elif type(proof) is ProductionRecoveryProof:
+            return Refusal('identity_error')
         session, store, now = _recovery_witness(root, authorization, decision, proof)
         with store._locked() as db:
             db.execute('BEGIN IMMEDIATE')
-            session, _, now = _recovery_witness(root, authorization, decision, proof)
+            session, _, now = _recovery_witness(root, authorization, decision, proof, db=db)
             if (db.execute('SELECT id FROM state').fetchone()[0] != session._identity
                     or _recovery_snapshot(db) != session._snapshot):
                 raise ProtectionError('evidence_unknown')
@@ -1283,8 +1763,11 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
             checkpoint = load_json(old_checkpoint)
             attempts = [dict(row) for row in db.execute('SELECT * FROM attempts ORDER BY attempt_id')]
             unfinished = [row for row in attempts if row['outcome'] is None]
-            ids = sorted(attempt_id for binding in proof.sender_bindings for attempt_id in binding.attempt_ids)
-            if ids != [row['attempt_id'] for row in unfinished]:
+            if type(proof) is RecoveryProofV1:
+                ids = sorted(attempt_id for binding in proof.sender_bindings for attempt_id in binding.attempt_ids)
+                if ids != [row['attempt_id'] for row in unfinished]:
+                    raise ProtectionError('evidence_unknown')
+            elif unfinished:
                 raise ProtectionError('evidence_unknown')
             if decision == 'clock_reanchor' and unfinished:
                 raise ProtectionError('evidence_unknown')

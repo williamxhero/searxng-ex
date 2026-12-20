@@ -2909,6 +2909,383 @@ store.run_engine('bing', caller='probe', deadline_mono=103.0,
                 self.assertEqual(refused.reason, 'provenance_error')
 
 
+class SystemdWitnessContractTest(unittest.TestCase):
+    """Pure systemd snapshot checks used by production-maintenance proof."""
+
+    def test_snapshot_parser_requires_exact_fields_and_rejects_duplicate_or_mismatched_unit(
+        self,
+    ):
+        from wag_protection.ledger import _parse_systemd_unit_snapshot
+
+        raw = "\n".join(
+            (
+                "Id=searxng.service",
+                "LoadState=loaded",
+                "ActiveState=inactive",
+                "SubState=dead",
+                "MainPID=0",
+                "ControlGroup=/system.slice/searxng.service",
+                "UnitFileState=masked",
+                "",
+            )
+        )
+        snapshot = _parse_systemd_unit_snapshot("searxng.service", raw)
+        self.assertEqual(snapshot["pid"], 0)
+        self.assertEqual(snapshot["cgroup"], "/system.slice/searxng.service")
+        self.assertTrue(snapshot["masked"])
+        masked_raw = raw.replace("LoadState=loaded", "LoadState=masked").replace(
+            "ControlGroup=/system.slice/searxng.service", "ControlGroup="
+        )
+        masked = _parse_systemd_unit_snapshot("searxng.service", masked_raw)
+        self.assertEqual(masked["cgroup"], "")
+        self.assertEqual(masked["load"], "masked")
+        malformed = (
+            raw.replace("MainPID=0", "MainPID=0\nMainPID=0"),
+            raw.replace("Id=searxng.service", "Id=web-access-gateway.service"),
+            raw.replace("MainPID=0", "MainPID=not-a-pid"),
+            raw.replace("ControlGroup=/system.slice/searxng.service", "ControlGroup=relative"),
+            raw.replace("UnitFileState=masked\n", ""),
+        )
+        for value in malformed:
+            with self.subTest(malformed=value):
+                with self.assertRaises(Exception):
+                    _parse_systemd_unit_snapshot("searxng.service", value)
+
+    def test_unit_inventory_reader_rejects_missing_or_unexpected_sender_units(self):
+        from wag_protection.ledger import (
+            PRODUCTION_SENDER_UNITS,
+            _read_systemd_unit_inventory,
+        )
+
+        def output(extra=(), missing=()):
+            names = [unit for unit in PRODUCTION_SENDER_UNITS if unit not in missing] + list(extra)
+            return "".join(f"{unit} masked enabled\n" for unit in names)
+
+        with patch("wag_protection.ledger.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=output(), stderr="")
+            self.assertEqual(_read_systemd_unit_inventory(), PRODUCTION_SENDER_UNITS)
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, stdout=output(missing=("web-access-gateway.service",)), stderr=""
+            )
+            with self.assertRaises(ValueError):
+                _read_systemd_unit_inventory()
+            run.return_value = subprocess.CompletedProcess(
+                [],
+                0,
+                stdout=output(extra=("web-access-unexpected.service",)),
+                stderr="",
+            )
+            with self.assertRaises(ValueError):
+                _read_systemd_unit_inventory()
+            self.assertEqual(run.call_args.kwargs["timeout"], 3)
+            self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_timer_cgroup_is_empty_but_service_cgroup_must_be_unique(self):
+        from wag_protection.ledger import _validate_systemd_unit_inventory
+
+        units = ("searxng.service", "searxng-healthcheck.timer")
+        snapshots = [
+            {
+                "unit": units[0],
+                "load": "loaded",
+                "active": "inactive",
+                "sub": "dead",
+                "pid": 0,
+                "cgroup": "/system.slice/searxng.service",
+                "masked": True,
+            },
+            {
+                "unit": units[1],
+                "load": "loaded",
+                "active": "inactive",
+                "sub": "dead",
+                "pid": 0,
+                "cgroup": "",
+                "masked": True,
+            },
+        ]
+        self.assertTrue(_validate_systemd_unit_inventory(units, snapshots))
+        with self.assertRaises(ValueError):
+            from wag_protection.ledger import _parse_systemd_unit_snapshot
+
+            _parse_systemd_unit_snapshot(
+                units[1],
+                "Id=searxng-healthcheck.timer\nLoadState=loaded\n"
+                "ActiveState=inactive\nSubState=dead\nMainPID=0\n"
+                "ControlGroup=/system.slice/searxng-healthcheck.timer\nUnitFileState=masked\n",
+            )
+
+    def test_production_proof_type_rejects_counterfeit_issuance(self):
+        from wag_protection.contract import ProductionRecoveryProof
+
+        with self.assertRaises(TypeError):
+            ProductionRecoveryProof(1, None, None, (), (), object(), object())
+        with self.assertRaises(TypeError):
+            ProductionRecoveryProof(True, None, None, (), (), object(), None)
+
+    def test_inventory_requires_all_expected_units_and_every_unit_stopped_and_masked(
+        self,
+    ):
+        from wag_protection.ledger import _validate_systemd_unit_inventory
+
+        units = ("searxng.service", "web-access-gateway.service")
+        snapshots = [
+            {
+                "unit": u,
+                "load": "loaded",
+                "active": "inactive",
+                "sub": "dead",
+                "pid": 0,
+                "cgroup": f"/system.slice/{u}",
+                "masked": True,
+            }
+            for u in units
+        ]
+        self.assertTrue(_validate_systemd_unit_inventory(units, snapshots))
+        cases = (
+            snapshots[:1],
+            [*snapshots, {**snapshots[0], "unit": "searxng-healthcheck.timer"}],
+            [{**snapshots[0], "active": "active"}, snapshots[1]],
+            [{**snapshots[0], "pid": 42}, snapshots[1]],
+            [{**snapshots[0], "masked": False}, snapshots[1]],
+            [{**snapshots[0], "cgroup": snapshots[1]["cgroup"]}, snapshots[1]],
+        )
+        for changed in cases:
+            with self.subTest(changed=changed):
+                self.assertFalse(_validate_systemd_unit_inventory(units, changed))
+
+    def test_production_proof_reanchors_only_after_closed_sender_stop_and_is_single_use(
+        self,
+    ):  # pylint: disable=too-many-locals
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-proof-fixture"
+            engines = registry()
+            now = {
+                "wall": 20000.0,
+                "mono": 900.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            with sqlite3.connect(root / "ledger.sqlite") as db:
+                db.execute("INSERT INTO poison(rowid,reason) VALUES (1,?)", ("clock_error",))
+
+            units = ledger.PRODUCTION_SENDER_UNITS
+
+            def snapshot(unit, stopped):
+                timer = unit.endswith(".timer")
+                return {
+                    "unit": unit,
+                    "load": "masked" if stopped else "loaded",
+                    "active": ("inactive" if stopped else ("active" if unit == "searxng.service" else "inactive")),
+                    "sub": ("dead" if stopped else ("running" if unit == "searxng.service" else "dead")),
+                    "pid": 0 if stopped else (1234 if unit == "searxng.service" else 0),
+                    "cgroup": "" if timer or stopped else "/system.slice/" + unit,
+                    "masked": stopped,
+                }
+
+            before = [snapshot(unit, False) for unit in units]
+            after = [snapshot(unit, True) for unit in units]
+            show_results = list(itertools.chain(before, after, after, after))
+            process_results = [
+                ((1234, 44, "/system.slice/searxng.service"),),
+                (),
+                (),
+                (),
+            ]
+            clock_results = [
+                dict(now),
+                {**now, "wall": 20001.0, "mono": 901.0},
+                {**now, "wall": 20002.0, "mono": 902.0},
+                {**now, "wall": 20003.0, "mono": 903.0},
+            ]
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(ledger, "_read_systemd_unit_snapshot", side_effect=show_results),
+                patch.object(ledger, "_systemd_processes", side_effect=process_results),
+                patch.object(ledger, "_systemd_process", return_value=None),
+                patch.object(ledger, "_clock", side_effect=clock_results),
+            ):
+                session = self_api.begin_production_maintenance(
+                    root,
+                    manifest=manifest,
+                    authorization="synthetic:isolated-production-proof",
+                    decision="clock_reanchor",
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                proof = session.seal(clear_poison=(self_api.PoisonSelection(1, "clock_error"),))
+                result = self_api.recover(
+                    root,
+                    authorization="synthetic:isolated-production-proof",
+                    decision="clock_reanchor",
+                    proof=proof,
+                )
+                self.assertIs(type(result), self_api.RecoveryResult)
+                assert isinstance(result, self_api.RecoveryResult)
+                self.assertEqual(
+                    (result.decision, result.terminated_count, result.reanchored_count),
+                    ("clock_reanchor", 0, 0),
+                )
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(
+                        db.execute("SELECT checkpoint FROM state").fetchone()[0],
+                        '{"boot":"' + now["boot"] + '","mono":903.0,"wall":20003.0}',
+                    )
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM poison").fetchone()[0], 0)
+                    self.assertEqual(
+                        db.execute("SELECT decision FROM recoveries").fetchone()[0],
+                        "clock_reanchor",
+                    )
+                replay = self_api.recover(
+                    root,
+                    authorization="synthetic:isolated-production-proof",
+                    decision="clock_reanchor",
+                    proof=proof,
+                )
+                self.assertIsInstance(replay, self_api.Refusal)
+                self.assertEqual(replay.reason, "capability_refused")
+                session.close()
+
+    def test_production_proof_rejects_changed_identity_binding_before_recovery(self):
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-proof-identity-fixture"
+            engines = registry()
+            now = {
+                "wall": 22000.0,
+                "mono": 1100.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            units = ledger.PRODUCTION_SENDER_UNITS
+            snapshots = [
+                {
+                    "unit": unit,
+                    "load": "masked",
+                    "active": "inactive",
+                    "sub": "dead",
+                    "pid": 0,
+                    "cgroup": "",
+                    "masked": True,
+                }
+                for unit in units
+            ]
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(
+                    ledger,
+                    "_read_systemd_unit_snapshot",
+                    side_effect=list(itertools.chain(snapshots, snapshots)),
+                ),
+                patch.object(ledger, "_systemd_processes", return_value=()),
+                patch.object(ledger, "_systemd_process", return_value=None),
+                patch.object(ledger, "_clock", return_value=dict(now)),
+            ):
+                session = self_api.begin_production_maintenance(
+                    root,
+                    manifest=manifest,
+                    authorization="synthetic:identity-change",
+                    decision="clock_reanchor",
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                (root / "identity").write_bytes(b"replacement-id")
+                with self.assertRaises(self_api.ProtectionError) as caught:
+                    session.seal(clear_poison=())
+                self.assertEqual(caught.exception.reason, "identity_error")
+                session.close()
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM recoveries").fetchone()[0], 0)
+
+    def test_production_proof_refuses_restarted_unit_or_new_sender_process(self):
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-proof-restart-fixture"
+            engines = registry()
+            now = {
+                "wall": 21000.0,
+                "mono": 1000.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            units = ledger.PRODUCTION_SENDER_UNITS
+
+            def snapshot(unit, stopped):
+                timer = unit.endswith(".timer")
+                active = "inactive" if stopped or unit != units[0] else "active"
+                return {
+                    "unit": unit,
+                    "load": "loaded",
+                    "active": active,
+                    "sub": "running" if active == "active" else "dead",
+                    "pid": 3456 if active == "active" else 0,
+                    "cgroup": "" if timer or stopped else "/system.slice/" + unit,
+                    "masked": stopped,
+                }
+
+            before = [snapshot(unit, False) for unit in units]
+            after = [snapshot(unit, True) for unit in units]
+            restarted = [dict(item) for item in after]
+            restarted[0].update(active="active", sub="running", pid=3457, masked=False)
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(
+                    ledger,
+                    "_read_systemd_unit_snapshot",
+                    side_effect=list(itertools.chain(before, restarted)),
+                ),
+                patch.object(
+                    ledger,
+                    "_systemd_processes",
+                    side_effect=[
+                        ((3456, 55, "/system.slice/searxng.service"),),
+                        ((3457, 56, "/system.slice/searxng.service"),),
+                    ],
+                ),
+                patch.object(ledger, "_systemd_process", return_value=55),
+                patch.object(ledger, "_clock", return_value=dict(now)),
+            ):
+                session = self_api.begin_production_maintenance(
+                    root,
+                    manifest=manifest,
+                    authorization="synthetic:isolated-restart-proof",
+                    decision="clock_reanchor",
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                with self.assertRaises(self_api.ProtectionError) as caught:
+                    session.seal(clear_poison=())
+                self.assertEqual(caught.exception.reason, "evidence_unknown")
+                session.close()
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM recoveries").fetchone()[0], 0)
+
+
 def _install_offline_test_guard():
     import atexit
     import ipaddress

@@ -162,6 +162,29 @@ class RecoveryProofV1(_EphemeralMaintenance):
 
 
 @dataclass(frozen=True, slots=True)
+class ProductionRecoveryProof(_EphemeralMaintenance):
+    """Single-use production sender-stop and ledger recovery proof."""
+    version: int
+    capability: MaintenanceCapability
+    approved_manifest: object = field(repr=False)
+    sender_units: tuple[str, ...]
+    sender_processes: tuple[tuple[int, int, str], ...]
+    _witness: object = field(default=None, repr=False, compare=False)
+    _issuance: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        if (
+            type(self.version) is not int
+            or self.version != 1
+            or type(self.sender_units) is not tuple
+            or type(self.sender_processes) is not tuple
+            or self._witness is None
+            or self._issuance is not _MAINTENANCE_TOKEN
+        ):
+            raise TypeError("private production recovery issuance")
+
+
+@dataclass(frozen=True, slots=True)
 class RecoveryResult:
     recovery_id: int
     decision: str
