@@ -2957,6 +2957,10 @@ class SystemdWitnessContractTest(unittest.TestCase):
             _read_systemd_unit_inventory,
         )
 
+        self.assertEqual(len(PRODUCTION_SENDER_UNITS), len(set(PRODUCTION_SENDER_UNITS)))
+        self.assertIn("web-access-healthcheck.timer", PRODUCTION_SENDER_UNITS)
+        self.assertIn("web-access-healthcheck.service", PRODUCTION_SENDER_UNITS)
+
         def output(extra=(), missing=()):
             names = [unit for unit in PRODUCTION_SENDER_UNITS if unit not in missing] + list(extra)
             return "".join(f"{unit} masked enabled\n" for unit in names)

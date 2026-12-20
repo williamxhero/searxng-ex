@@ -1057,9 +1057,10 @@ os._exit(0)
 PRODUCTION_SENDER_UNITS = (
     "searxng.service",
     "web-access-gateway.service",
+    "web-access-healthcheck.timer",
+    "web-access-healthcheck.service",
     "searxng-healthcheck.service",
     "searxng-healthcheck.timer",
-    "web-access-healthcheck.service",
 )
 _SYSTEMD_RELEVANT_PREFIXES = ("searxng", "web-access", "wag-")
 
