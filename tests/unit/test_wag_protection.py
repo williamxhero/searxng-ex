@@ -2967,7 +2967,7 @@ class SystemdWitnessContractTest(unittest.TestCase):
 
         with patch("wag_protection.ledger.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, stdout=output(), stderr="")
-            self.assertEqual(_read_systemd_unit_inventory(), PRODUCTION_SENDER_UNITS)
+            self.assertEqual(_read_systemd_unit_inventory(), tuple(sorted(PRODUCTION_SENDER_UNITS)))
             run.return_value = subprocess.CompletedProcess(
                 [], 0, stdout=output(missing=("web-access-gateway.service",)), stderr=""
             )
