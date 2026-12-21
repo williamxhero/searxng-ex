@@ -2951,6 +2951,34 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 with self.assertRaises(Exception):
                     _parse_systemd_unit_snapshot("searxng.service", value)
 
+    def test_masked_timer_snapshot_without_pid_or_cgroup_is_normalized(self):
+        from wag_protection.ledger import _parse_systemd_unit_snapshot
+
+        raw = (
+            "Id=web-access-healthcheck.timer\n"
+            "LoadState=masked\n"
+            "ActiveState=inactive\n"
+            "SubState=dead\n"
+            "UnitFileState=masked\n"
+        )
+        snapshot = _parse_systemd_unit_snapshot("web-access-healthcheck.timer", raw)
+        self.assertEqual(snapshot["pid"], 0)
+        self.assertEqual(snapshot["cgroup"], "")
+        self.assertTrue(snapshot["masked"])
+
+        runtime_masked = raw.replace("UnitFileState=masked", "UnitFileState=masked-runtime")
+        snapshot = _parse_systemd_unit_snapshot("web-access-healthcheck.timer", runtime_masked)
+        self.assertEqual(snapshot["pid"], 0)
+        self.assertEqual(snapshot["cgroup"], "")
+
+        malformed_service = raw.replace("Id=web-access-healthcheck.timer", "Id=searxng.service")
+        with self.assertRaises(ValueError):
+            _parse_systemd_unit_snapshot("searxng.service", malformed_service)
+
+        malformed_partial = raw.replace("UnitFileState=masked\n", "")
+        with self.assertRaises(ValueError):
+            _parse_systemd_unit_snapshot("web-access-healthcheck.timer", malformed_partial)
+
     def test_unit_inventory_reader_rejects_missing_or_unexpected_sender_units(self):
         from wag_protection.ledger import (
             PRODUCTION_SENDER_UNITS,
