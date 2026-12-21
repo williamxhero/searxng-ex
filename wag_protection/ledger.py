@@ -1187,6 +1187,27 @@ def _parse_systemd_unit_snapshot(unit, output):
         if key not in _SYSTEMD_SNAPSHOT_FIELDS or key in fields:
             raise ValueError("invalid systemd snapshot")
         fields[key] = value
+    # systemd omits MainPID and ControlGroup for a masked timer. Preserve
+    # strict validation for every other snapshot while normalizing that
+    # documented stopped-state shape to the same zero-pid/empty-cgroup
+    # representation used by the inventory validator.
+    masked_timer_fields = {
+        "Id",
+        "LoadState",
+        "ActiveState",
+        "SubState",
+        "UnitFileState",
+    }
+    if (
+        set(fields) == masked_timer_fields
+        and unit.endswith(".timer")
+        and fields["LoadState"] == "masked"
+        and fields["ActiveState"] == "inactive"
+        and fields["SubState"] == "dead"
+        and fields["UnitFileState"] in ("masked", "masked-runtime")
+    ):
+        fields["MainPID"] = "0"
+        fields["ControlGroup"] = ""
     if set(fields) != _SYSTEMD_SNAPSHOT_FIELDS or fields["Id"] != unit:
         raise ValueError("invalid systemd snapshot")
     try:
