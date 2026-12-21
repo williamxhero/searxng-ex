@@ -2971,9 +2971,7 @@ class SystemdWitnessContractTest(unittest.TestCase):
         self.assertEqual(snapshot["pid"], 0)
         self.assertEqual(snapshot["cgroup"], "")
 
-        malformed_service = raw.replace(
-            "Id=web-access-healthcheck.timer", "Id=searxng.service"
-        )
+        malformed_service = raw.replace("Id=web-access-healthcheck.timer", "Id=searxng.service")
         with self.assertRaises(ValueError):
             _parse_systemd_unit_snapshot("searxng.service", malformed_service)
 
