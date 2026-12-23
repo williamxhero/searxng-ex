@@ -1336,8 +1336,8 @@ def _validate_systemd_unit_inventory(expected_units, snapshots):
         return False
     return all(
         snapshot["load"] in ("loaded", "masked")
-        and snapshot["active"] == "inactive"
-        and snapshot["sub"] == "dead"
+        and snapshot["active"] in ("inactive", "failed")
+        and snapshot["sub"] in ("dead", "failed")
         and snapshot["pid"] == 0
         and (snapshot["masked"] or (
             not unit.endswith(".timer")
