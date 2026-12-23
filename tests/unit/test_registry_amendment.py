@@ -1,3 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Match repository test conventions for focused contract coverage.
+# pylint: disable=missing-module-docstring,missing-class-docstring,invalid-name
+# pylint: disable=import-outside-toplevel,reimported,protected-access,too-many-locals
+
 import copy
 import os
 from pathlib import Path
