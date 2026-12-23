@@ -1980,7 +1980,7 @@ def amend_registry(root, *, authorization, proof) -> RegistryAmendmentResult | R
         return Refusal("storage_error")
 
 def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal:
-    """Audited synthetic-only maintenance. Never returns a sending permit."""
+    """Audited maintenance under a bound witness. Never returns a sending permit."""
     if (not recovery_authorization(authorization) or type(decision) is not str
             or decision not in RECOVERY_DECISIONS or decision == "registry_amendment"):
         return Refusal('capability_refused')
@@ -2007,6 +2007,13 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
             if type(proof) is RecoveryProofV1:
                 ids = sorted(attempt_id for binding in proof.sender_bindings for attempt_id in binding.attempt_ids)
                 if ids != [row['attempt_id'] for row in unfinished]:
+                    raise ProtectionError('evidence_unknown')
+            elif decision == 'terminated_sender':
+                # The stopped systemd inventory covers native searches only.
+                # The complete ledger snapshot was rechecked under this transaction.
+                if (len({row['dispatch_id'] for row in unfinished}) != 1
+                        or any(row['caller'] != 'native_search' or row['source'] != 'v2'
+                               for row in unfinished)):
                     raise ProtectionError('evidence_unknown')
             elif unfinished:
                 raise ProtectionError('evidence_unknown')

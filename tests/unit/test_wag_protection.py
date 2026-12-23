@@ -3198,7 +3198,16 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 self.assertEqual(replay.reason, "capability_refused")
                 session.close()
 
-    def test_production_terminated_sender_accepts_stopped_service_proof(self):  # pylint: disable=too-many-locals
+    def test_production_terminated_sender_accepts_stopped_service_proof(self):
+        self._check_terminated_sender("native_search")
+
+    def test_production_terminated_sender_rejects_standalone_probe(self):
+        self._check_terminated_sender("probe")
+
+    def test_production_terminated_sender_rejects_empty_ledger(self):
+        self._check_terminated_sender(None)
+
+    def _check_terminated_sender(self, caller):  # pylint: disable=too-many-locals
         import itertools
         from wag_protection import ledger
 
@@ -3214,6 +3223,14 @@ class SystemdWitnessContractTest(unittest.TestCase):
             self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
             manifest = fixture_manifest(root, engines)
             manifest["mode"] = "production"
+            if caller is not None:
+                store = self_api.open_store(root, manifest=fixture_manifest(root, engines), mode="synthetic")
+                with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
+                    store.run_engine("bing", caller=caller, deadline_mono=1003.0,
+                                     build=lambda: sys.exit(0), send=None, parse=None)
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,)])
+                    db.execute("UPDATE attempts SET phase='proxy_connect', connection_attempted=1, http_attempted=1")
             units = ledger.PRODUCTION_SENDER_UNITS
 
             def snapshot(unit, stopped):
@@ -3228,10 +3245,9 @@ class SystemdWitnessContractTest(unittest.TestCase):
                     "masked": stopped,
                 }
 
-            before = [snapshot(unit, False) for unit in units]
             after = [snapshot(unit, True) for unit in units]
-            show_results = list(itertools.chain(before, after, after, after))
-            process_results = [((1234, 44, "/system.slice/searxng.service"),), (), (), ()]
+            show_results = list(itertools.chain(after, after, after, after))
+            process_results = [(), (), (), ()]
             with (
                 patch.object(ledger, "PRODUCTION_ROOT", root),
                 patch("wag_protection.contract.PRODUCTION_ROOT", root),
@@ -3252,9 +3268,25 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 result = self_api.recover(
                     root, authorization=authorization, decision="terminated_sender", proof=proof
                 )
+                if caller != "native_search":
+                    self.assertEqual(result.reason, "evidence_unknown")
+                    with sqlite3.connect(root / "ledger.sqlite") as db:
+                        self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(),
+                                         [] if caller is None else [(None,)])
+                        self.assertEqual(db.execute("SELECT count(*) FROM recoveries").fetchone(), (0,))
+                    session.close()
+                    return
                 self.assertIs(type(result), self_api.RecoveryResult)
                 self.assertEqual((result.decision, result.terminated_count, result.reanchored_count),
-                                 ("terminated_sender", 0, 0))
+                                 ("terminated_sender", 1, 0))
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT outcome,phase FROM attempts").fetchall(),
+                                     [("unknown_terminated", "proxy_connect")])
+                    self.assertEqual(db.execute("SELECT engine,strikes,until FROM pauses").fetchall(),
+                                     [("bing", 1, 2800.0)])
+                    self.assertEqual(db.execute("SELECT count(*) FROM recovery_attempts").fetchone(), (1,))
+                replay = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
+                self.assertEqual(replay.reason, "capability_refused")
                 session.close()
 
     def test_production_proof_rejects_changed_identity_binding_before_recovery(self):
