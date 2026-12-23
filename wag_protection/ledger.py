@@ -1437,7 +1437,7 @@ class _ProductionMaintenanceSession:
         if (
             not recovery_authorization(authorization)
             or type(decision) is not str
-            or decision not in ("clock_reanchor", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
         ):
             raise ProtectionError("capability_refused")
         root = canonical_path(root)
@@ -1848,7 +1848,7 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
             or proof._issuance is not _MAINTENANCE_TOKEN
             or authorization != capability.authorization
             or decision != capability.decision
-            or decision not in ("clock_reanchor", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
             or root != PRODUCTION_ROOT
             or proof.sender_units != session._units
             or proof.sender_processes != session._before_processes
