@@ -3198,6 +3198,65 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 self.assertEqual(replay.reason, "capability_refused")
                 session.close()
 
+    def test_production_terminated_sender_accepts_stopped_service_proof(self):  # pylint: disable=too-many-locals
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-terminated-sender-fixture"
+            engines = registry()
+            now = {
+                "wall": 21000.0,
+                "mono": 1000.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            units = ledger.PRODUCTION_SENDER_UNITS
+
+            def snapshot(unit, stopped):
+                timer = unit.endswith(".timer")
+                return {
+                    "unit": unit,
+                    "load": "masked" if stopped else "loaded",
+                    "active": "inactive",
+                    "sub": "dead",
+                    "pid": 0,
+                    "cgroup": "" if timer or stopped else "/system.slice/" + unit,
+                    "masked": stopped,
+                }
+
+            before = [snapshot(unit, False) for unit in units]
+            after = [snapshot(unit, True) for unit in units]
+            show_results = list(itertools.chain(before, after, after, after))
+            process_results = [((1234, 44, "/system.slice/searxng.service"),), (), (), ()]
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(ledger, "_read_systemd_unit_snapshot", side_effect=show_results),
+                patch.object(ledger, "_systemd_processes", side_effect=process_results),
+                patch.object(ledger, "_systemd_process", return_value=None),
+                patch.object(ledger, "_clock", side_effect=[dict(now)] * 4),
+            ):
+                authorization = "synthetic:isolated-terminated-sender-proof"
+                session = self_api.begin_production_maintenance(
+                    root, manifest=manifest, authorization=authorization, decision="terminated_sender"
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                proof = session.seal()
+                result = self_api.recover(
+                    root, authorization=authorization, decision="terminated_sender", proof=proof
+                )
+                self.assertIs(type(result), self_api.RecoveryResult)
+                self.assertEqual((result.decision, result.terminated_count, result.reanchored_count),
+                                 ("terminated_sender", 0, 0))
+                session.close()
+
     def test_production_proof_rejects_changed_identity_binding_before_recovery(self):
         import itertools
         from wag_protection import ledger
