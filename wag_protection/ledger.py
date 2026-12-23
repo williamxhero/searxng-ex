@@ -1265,9 +1265,16 @@ def _parse_systemd_unit_snapshot(unit, output):
     except (ValueError, TypeError):
         raise ValueError("invalid systemd snapshot") from None
     cgroup = fields["ControlGroup"]
+    empty_stopped_service = (
+        not unit.endswith(".timer")
+        and pid == 0
+        and cgroup == ""
+        and fields["ActiveState"] in ("inactive", "failed")
+        and fields["SubState"] in ("dead", "failed")
+    )
     expected_cgroup = (
         ""
-        if unit.endswith(".timer") or fields["LoadState"] == "masked"
+        if unit.endswith(".timer") or fields["LoadState"] == "masked" or empty_stopped_service
         else "/system.slice/" + unit
     )
     if pid < 0 or ".." in Path(cgroup).parts or cgroup != expected_cgroup:
@@ -1301,10 +1308,18 @@ def _validate_systemd_unit_inventory(expected_units, snapshots):
             return False
         unit = snapshot["unit"]
         cgroup = snapshot["cgroup"]
+        empty_stopped_service = (
+            type(unit) is str
+            and not unit.endswith(".timer")
+            and snapshot["pid"] == 0
+            and cgroup == ""
+            and snapshot["active"] in ("inactive", "failed")
+            and snapshot["sub"] in ("dead", "failed")
+        )
         expected_cgroup = (
             ""
             if type(unit) is str
-            and (unit.endswith(".timer") or snapshot["load"] == "masked")
+            and (unit.endswith(".timer") or snapshot["load"] == "masked" or empty_stopped_service)
             else ("/system.slice/" + unit if type(unit) is str else None)
         )
         if (
@@ -1327,11 +1342,19 @@ def _validate_systemd_unit_inventory(expected_units, snapshots):
         and snapshot["active"] == "inactive"
         and snapshot["sub"] == "dead"
         and snapshot["pid"] == 0
-        and snapshot["masked"]
+        and (snapshot["masked"] or (
+            not unit.endswith(".timer")
+            and snapshot["pid"] == 0
+            and snapshot["cgroup"] == ""
+            and snapshot["active"] == "inactive"
+            and snapshot["sub"] == "dead"
+        ))
         and snapshot["cgroup"]
         == (
             ""
-            if unit.endswith(".timer") or snapshot["load"] == "masked"
+            if unit.endswith(".timer") or snapshot["load"] == "masked" or (
+                not unit.endswith(".timer") and snapshot["pid"] == 0 and snapshot["cgroup"] == ""
+            )
             else "/system.slice/" + unit
         )
         for unit, snapshot in by_unit.items()
