@@ -3227,8 +3227,9 @@ class SystemdWitnessContractTest(unittest.TestCase):
             if caller is not None:
                 store = self_api.open_store(root, manifest=fixture_manifest(root, engines), mode="synthetic")
                 with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
-                    store.run_engine("bing", caller=caller, deadline_mono=1003.0,
-                                     build=lambda: sys.exit(0), send=None, parse=None)
+                    store.run_engine(
+                        "bing", caller=caller, deadline_mono=1003.0, build=lambda: sys.exit(0), send=None, parse=None
+                    )
                 with sqlite3.connect(root / "ledger.sqlite") as db:
                     self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,)])
                     db.execute("UPDATE attempts SET phase='proxy_connect', connection_attempted=1, http_attempted=1")
@@ -3266,25 +3267,28 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 )
                 self.assertNotIsInstance(session, self_api.Refusal)
                 proof = session.seal()
-                result = self_api.recover(
-                    root, authorization=authorization, decision="terminated_sender", proof=proof
-                )
+                result = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
                 if caller != "native_search":
                     self.assertEqual(result.reason, "evidence_unknown")
                     with sqlite3.connect(root / "ledger.sqlite") as db:
-                        self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(),
-                                         [] if caller is None else [(None,)])
+                        self.assertEqual(
+                            db.execute("SELECT outcome FROM attempts").fetchall(), [] if caller is None else [(None,)]
+                        )
                         self.assertEqual(db.execute("SELECT count(*) FROM recoveries").fetchone(), (0,))
                     session.close()
                     return
                 self.assertIs(type(result), self_api.RecoveryResult)
-                self.assertEqual((result.decision, result.terminated_count, result.reanchored_count),
-                                 ("terminated_sender", 1, 0))
+                self.assertEqual(
+                    (result.decision, result.terminated_count, result.reanchored_count), ("terminated_sender", 1, 0)
+                )
                 with sqlite3.connect(root / "ledger.sqlite") as db:
-                    self.assertEqual(db.execute("SELECT outcome,phase FROM attempts").fetchall(),
-                                     [("unknown_terminated", "proxy_connect")])
-                    self.assertEqual(db.execute("SELECT engine,strikes,until FROM pauses").fetchall(),
-                                     [("bing", 1, 2800.0)])
+                    self.assertEqual(
+                        db.execute("SELECT outcome,phase FROM attempts").fetchall(),
+                        [("unknown_terminated", "proxy_connect")],
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT engine,strikes,until FROM pauses").fetchall(), [("bing", 1, 2800.0)]
+                    )
                     self.assertEqual(db.execute("SELECT count(*) FROM recovery_attempts").fetchone(), (1,))
                 replay = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
                 self.assertEqual(replay.reason, "capability_refused")
