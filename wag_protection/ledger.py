@@ -1251,10 +1251,7 @@ def _parse_systemd_unit_snapshot(unit, output):
     if (
         set(fields) == masked_timer_fields
         and unit.endswith(".timer")
-        and fields["LoadState"] == "masked"
-        and fields["ActiveState"] == "inactive"
-        and fields["SubState"] == "dead"
-        and fields["UnitFileState"] in ("masked", "masked-runtime")
+        and fields["LoadState"] in ("loaded", "masked")
     ):
         fields["MainPID"] = "0"
         fields["ControlGroup"] = ""
