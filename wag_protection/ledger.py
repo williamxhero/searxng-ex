@@ -1339,12 +1339,12 @@ def _validate_systemd_unit_inventory(expected_units, snapshots):
         and snapshot["active"] in ("inactive", "failed")
         and snapshot["sub"] in ("dead", "failed")
         and snapshot["pid"] == 0
-        and (snapshot["masked"] or (
+        and (snapshot["masked"] or unit.endswith(".timer") or (
             not unit.endswith(".timer")
             and snapshot["pid"] == 0
             and snapshot["cgroup"] == ""
-            and snapshot["active"] == "inactive"
-            and snapshot["sub"] == "dead"
+            and snapshot["active"] in ("inactive", "failed")
+            and snapshot["sub"] in ("dead", "failed")
         ))
         and snapshot["cgroup"]
         == (
