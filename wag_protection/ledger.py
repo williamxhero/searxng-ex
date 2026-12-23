@@ -1118,7 +1118,7 @@ _SYSTEMD_RELEVANT_PREFIXES = ("searxng", "web-access", "wag-")
 def _read_systemd_unit_inventory():
     commands = (
         ("list-unit-files", "--no-pager", "--no-legend"),
-        ("list-units", "--all", "--type=service,timer", "--no-pager", "--no-legend"),
+        ("list-units", "--all", "--plain", "--type=service,timer", "--no-pager", "--no-legend"),
     )
     units = set()
     for command in commands:

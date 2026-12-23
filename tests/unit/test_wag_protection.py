@@ -3020,6 +3020,7 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 ),
             ]
             self.assertIn("web-access-transient.service", _read_systemd_unit_inventory())
+            self.assertIn("--plain", run.call_args.args[0])
 
     def test_timer_cgroup_is_empty_but_service_cgroup_must_be_unique(self):
         from wag_protection.ledger import _validate_systemd_unit_inventory
