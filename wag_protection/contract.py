@@ -747,10 +747,18 @@ def validate_manifest(manifest, root, mode):
     if module_root != Path(__file__).resolve().parent.parent:
         raise ValueError('shadow module')
     python = canonical_path(manifest['python_executable'])
-    if (
-        python != Path(sys.executable).resolve()
-        or hashlib.sha256(python.read_bytes()).hexdigest() != manifest['python_digest']
-    ):
+    runtime = Path(sys.executable).resolve()
+    interpreter_ok = runtime == python
+    # uWSGI embeds CPython and exposes its own executable as sys.executable.
+    # Keep the manifest pin on the actual CPython binary while accepting only
+    # the target Python 3.12 uWSGI embedding used by the native service.
+    uwsgi_ok = (
+        runtime.name in {'uwsgi', 'uwsgi-core'}
+        and sys.version_info[:2] == (3, 12)
+        and python == Path('/usr/bin/python3.12').resolve()
+    )
+    if (not (interpreter_ok or uwsgi_ok)
+            or hashlib.sha256(python.read_bytes()).hexdigest() != manifest['python_digest']):
         raise ValueError('unapproved interpreter')
     files = manifest['files']
     if not isinstance(files, dict) or not files:
