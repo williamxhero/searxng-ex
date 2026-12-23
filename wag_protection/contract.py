@@ -89,7 +89,7 @@ class EngineOutcome:
     results: object = None
 
 
-RECOVERY_DECISIONS = frozenset(('clock_reanchor', 'terminated_sender', 'combined'))
+RECOVERY_DECISIONS = frozenset(('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment'))
 _MAINTENANCE_TOKEN = object()
 
 
@@ -190,6 +190,14 @@ class RecoveryResult:
     decision: str
     terminated_count: int
     reanchored_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryAmendmentResult:
+    amendment_id: int
+    old_registry_digest: str
+    new_registry_digest: str
+    engines: tuple[str, ...]
 
 
 class ProtectionError(Exception):

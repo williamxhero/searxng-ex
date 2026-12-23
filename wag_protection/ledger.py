@@ -28,7 +28,7 @@ from .contract import (
     CALLERS, OUTCOMES, PHASES, REASONS, PRODUCTION_ROOT, VERSION,
     EngineFailure, EngineOutcome, ProtectionError, Refusal, canonical_json, canonical_path, finite,
     hex_value, json_digest, load_json, validate_evidence, validate_manifest, validate_registry,
-    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, SenderBinding,
+    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, RegistryAmendmentResult, SenderBinding,
     RECOVERY_DECISIONS, recovery_authorization, _MAINTENANCE_TOKEN,
 )
 
@@ -73,7 +73,7 @@ CREATE TABLE recovery_pauses (
  recovery_id INTEGER NOT NULL REFERENCES recoveries(recovery_id),
  engine TEXT NOT NULL REFERENCES engine_identities(engine),
  old_strikes INTEGER NULL, old_until REAL NULL, PRIMARY KEY(recovery_id,engine));
-PRAGMA user_version=2;
+CREATE TABLE registry_amendments (amendment_id INTEGER PRIMARY KEY, authorization TEXT NOT NULL, old_registry_digest TEXT NOT NULL, new_registry_digest TEXT NOT NULL, engines_json TEXT NOT NULL, wall REAL NOT NULL, mono REAL NOT NULL, boot TEXT NOT NULL);\nPRAGMA user_version=2;
 """
 # Exact original ProbeLedger.initialize DDL, reviewed at source lines522–527.
 LEGACY_SCHEMA = """
@@ -420,9 +420,14 @@ class Store:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA synchronous=FULL')
-            if migration and db.execute('PRAGMA user_version').fetchone()[0] == 0:
-                db.execute('BEGIN IMMEDIATE')
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if migration and version == 0:
+                db.execute("BEGIN IMMEDIATE")
                 self._validate_legacy(db)
+            elif migration and version == 2 and not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_amendments'"
+            ).fetchone():
+                self._validate_v2(db)
             else:
                 self._validate(db)
             assert db is not None
@@ -468,6 +473,41 @@ class Store:
                 raise ProtectionError('schema_error')
         if any(not isinstance(row[0], str) for row in db.execute('SELECT reason FROM poison')):
             raise ProtectionError('schema_error')
+
+    def _validate_v2(self, db):
+        if (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete"
+                or db.execute("PRAGMA user_version").fetchone()[0] != 2
+                or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"):
+            raise ProtectionError("schema_error")
+        states = db.execute("SELECT * FROM state").fetchall()
+        if len(states) != 1:
+            raise ProtectionError("identity_error")
+        state = states[0]
+        identity = (self.root / "identity").read_bytes()
+        anchor = Path(str(self.root) + ".identity").read_bytes()
+        if (not hex_value(state["id"], 32) or identity != state["id"].encode("ascii")
+                or anchor != identity or state["root"] != str(self.root)
+                or not _valid_clock(load_json(state["checkpoint"]))):
+            raise ProtectionError("identity_error")
+        meta = db.execute("SELECT * FROM contract_meta").fetchall()
+        if (len(meta) != 1 or meta[0]["singleton"] != 1
+                or meta[0]["version"] != 2
+                or meta[0]["registry_digest"] != self.manifest["registry_digest"]):
+            raise ProtectionError("provenance_error")
+        expected = {entry["engine"]: entry for entry in self.manifest["registry"]}
+        actual = db.execute("SELECT * FROM engine_identities").fetchall()
+        if len(actual) != len(expected):
+            raise ProtectionError("provenance_error")
+        for entry in actual:
+            approved = expected.get(entry["engine"])
+            if approved is None or tuple(entry) != (
+                    approved["engine"], int(approved["domestic"]), approved["module"],
+                    approved["capability"], approved["source_digest"],
+                    canonical_json(approved["profile"])):
+                raise ProtectionError("provenance_error")
+        aliases = {alias: entry["engine"] for entry in expected.values() for alias in entry["aliases"]}
+        if dict(db.execute("SELECT alias,engine FROM aliases").fetchall()) != aliases:
+            raise ProtectionError("provenance_error")
 
     def _validate(self, db):
         if db.execute('PRAGMA journal_mode').fetchone()[0] != 'delete':
@@ -532,7 +572,17 @@ class Store:
             if (not _valid_clock(load_json(row['old_checkpoint']))
                     or not isinstance(poison, list) or any(not isinstance(reason, str) for reason in poison)
                     or not _valid_clock({'wall': row['wall'], 'mono': row['mono'], 'boot': row['new_boot']})
-                    or row['decision'] not in ('clock_reanchor', 'terminated_sender', 'combined')):
+                    or row['decision'] not in ('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment')):
+                raise ProtectionError('schema_error')
+        for row in db.execute('SELECT * FROM registry_amendments'):
+            engines = load_json(row['engines_json'])
+            if (not recovery_authorization(row['authorization'])
+                    or not hex_value(row['old_registry_digest'], 64)
+                    or not hex_value(row['new_registry_digest'], 64)
+                    or not isinstance(engines, list)
+                    or engines != sorted(set(engines))
+                    or any(not isinstance(name, str) or name == 'quark' for name in engines)
+                    or not _valid_clock({'wall': row['wall'], 'mono': row['mono'], 'boot': row['boot']})):
                 raise ProtectionError('schema_error')
 
     def _admit(self, db, now, *, dispatch_id=None, engine=None, deadline=None, persist_clock=True):
@@ -1312,14 +1362,62 @@ def _read_systemd_unit_snapshot(unit):
     return _parse_systemd_unit_snapshot(unit, result.stdout)
 
 
+
+def _validate_registry_amendment(
+        prior_registry, replacement_registry, amendment_engines):
+    if type(amendment_engines) is not tuple or not amendment_engines:
+        raise ProtectionError("capability_refused")
+    if (any(type(name) is not str for name in amendment_engines)
+            or amendment_engines != tuple(sorted(set(amendment_engines)))):
+        raise ProtectionError("capability_refused")
+
+    def thaw(value):
+        if hasattr(value, "items"):
+            return {key: thaw(item) for key, item in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [thaw(item) for item in value]
+        return value
+    try:
+        prior = validate_registry(load_json(canonical_json(thaw(prior_registry))))
+        replacement = validate_registry(load_json(canonical_json(thaw(replacement_registry))))
+    except (ValueError, TypeError):
+        raise ProtectionError("provenance_error") from None
+    if [item["engine"] for item in prior] != [item["engine"] for item in replacement]:
+        raise ProtectionError("provenance_error")
+    old_by_name = {item["engine"]: item for item in prior}
+    new_by_name = {item["engine"]: item for item in replacement}
+    if set(amendment_engines) - set(old_by_name) or "quark" in amendment_engines:
+        raise ProtectionError("capability_refused")
+    changed = []
+    for name, old in old_by_name.items():
+        new = new_by_name[name]
+        old_copy = load_json(canonical_json(old))
+        new_copy = load_json(canonical_json(new))
+        old_hold = old_copy["profile"].pop("live_hold")
+        new_hold = new_copy["profile"].pop("live_hold")
+        if canonical_json(old_copy) != canonical_json(new_copy):
+            raise ProtectionError("provenance_error")
+        if old_hold != new_hold:
+            if old_hold is not True or new_hold is not False or name not in amendment_engines:
+                raise ProtectionError("capability_refused")
+            changed.append(name)
+        elif name in amendment_engines:
+            raise ProtectionError("capability_refused")
+    if tuple(sorted(changed)) != amendment_engines:
+        raise ProtectionError("capability_refused")
+    if new_by_name["quark"]["profile"]["live_hold"] is not True:
+        raise ProtectionError("capability_refused")
+    return prior, replacement, amendment_engines
+
 class _ProductionMaintenanceSession:
     """Single-process witness for a closed, stopped systemd sender inventory."""
 
-    def __init__(self, root, *, manifest, authorization, decision):
+    def __init__(self, root, *, manifest, authorization, decision,
+                 prior_registry=None, amendment_engines=()):
         if (
             not recovery_authorization(authorization)
-            or decision != "clock_reanchor"
             or type(decision) is not str
+            or decision not in ("clock_reanchor", "registry_amendment")
         ):
             raise ProtectionError("capability_refused")
         root = canonical_path(root)
@@ -1328,7 +1426,17 @@ class _ProductionMaintenanceSession:
         approved = validate_manifest(manifest, root, "production")
         self._manifest_json = canonical_json(approved)
         self._manifest = _freeze_manifest(approved)
-        self._store = Store(root, approved, "production")
+        self._amendment_engines = ()
+        store_manifest = approved
+        if decision == "registry_amendment":
+            prior, _, selected = _validate_registry_amendment(
+                prior_registry, approved["registry"], amendment_engines
+            )
+            store_manifest = load_json(canonical_json(approved))
+            store_manifest["registry"] = prior
+            store_manifest["registry_digest"] = json_digest(prior)
+            self._amendment_engines = selected
+        self._store = Store(root, store_manifest, "production")
         try:
             self._boot = (
                 Path("/proc/sys/kernel/random/boot_id")
@@ -1502,7 +1610,8 @@ class _ProductionMaintenanceSession:
         self._closed = True
 
 
-def begin_production_maintenance(root, *, manifest, authorization, decision):
+def begin_production_maintenance(root, *, manifest, authorization, decision,
+                                 prior_registry=None, amendment_engines=()):
     """Begin an in-process proof session before stopping any production sender units."""
     try:
         return _ProductionMaintenanceSession(
@@ -1510,6 +1619,8 @@ def begin_production_maintenance(root, *, manifest, authorization, decision):
             manifest=manifest,
             authorization=authorization,
             decision=decision,
+            prior_registry=prior_registry,
+            amendment_engines=amendment_engines,
         )
     except ProtectionError as error:
         return Refusal(error.reason)
@@ -1717,7 +1828,7 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
             or proof._issuance is not _MAINTENANCE_TOKEN
             or authorization != capability.authorization
             or decision != capability.decision
-            or decision != "clock_reanchor"
+            or decision not in ("clock_reanchor", "registry_amendment")
             or root != PRODUCTION_ROOT
             or proof.sender_units != session._units
             or proof.sender_processes != session._before_processes
@@ -1786,10 +1897,72 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
         raise ProtectionError("identity_error")
     return session, store, now
 
+
+def amend_registry(root, *, authorization, proof) -> RegistryAmendmentResult | Refusal:
+    """Atomically apply an authorized non-quark live-hold amendment."""
+    if not recovery_authorization(authorization):
+        return Refusal("capability_refused")
+    try:
+        root = canonical_path(root)
+        if root != PRODUCTION_ROOT or type(proof) is not ProductionRecoveryProof:
+            return Refusal("evidence_unknown")
+        if proof.capability.decision != "registry_amendment":
+            return Refusal("capability_refused")
+        session, store, now = _recovery_witness(
+            root, authorization, "registry_amendment", proof
+        )
+        with store._locked() as db:
+            db.execute("BEGIN IMMEDIATE")
+            session, store, now = _recovery_witness(
+                root, authorization, "registry_amendment", proof, db=db
+            )
+            if _recovery_snapshot(db) != session._snapshot:
+                raise ProtectionError("evidence_unknown")
+            if db.execute(
+                "SELECT 1 FROM registry_amendments WHERE authorization=?", (authorization,)
+            ).fetchone():
+                raise ProtectionError("capability_refused")
+            old_registry = store.manifest["registry"]
+            new_registry = proof.approved_manifest["registry"]
+            _, replacement, selected = _validate_registry_amendment(
+                old_registry, new_registry, session._amendment_engines
+            )
+            old_digest = json_digest(old_registry)
+            new_digest = json_digest(replacement)
+            for entry in replacement:
+                if entry["engine"] in selected:
+                    db.execute(
+                        "UPDATE engine_identities SET profile_json=? WHERE engine=?",
+                        (canonical_json(entry["profile"]), entry["engine"]),
+                    )
+            db.execute(
+                "UPDATE contract_meta SET registry_digest=? WHERE singleton=1",
+                (new_digest,),
+            )
+            row = db.execute(
+                "INSERT INTO registry_amendments "
+                "(authorization,old_registry_digest,new_registry_digest,engines_json,wall,mono,boot) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    authorization, old_digest, new_digest, canonical_json(list(selected)),
+                    now["wall"], now["mono"], now["boot"],
+                ),
+            )
+            amendment_id = row.lastrowid
+            if amendment_id is None:
+                raise sqlite3.OperationalError("amendment row was not assigned id")
+            session._used = True
+            _commit(db, root)
+        return RegistryAmendmentResult(amendment_id, old_digest, new_digest, selected)
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        return Refusal("storage_error")
+
 def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal:
     """Audited synthetic-only maintenance. Never returns a sending permit."""
     if (not recovery_authorization(authorization) or type(decision) is not str
-            or decision not in RECOVERY_DECISIONS):
+            or decision not in RECOVERY_DECISIONS or decision == "registry_amendment"):
         return Refusal('capability_refused')
     try:
         root = canonical_path(root)
@@ -1883,6 +2056,24 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
         return Refusal('provenance_error')
 
 
+
+def _migrate_v2_schema(store, root, db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+        raise ProtectionError("schema_error")
+    if not db.execute("SELECT 1 FROM contract_meta").fetchone():
+        raise ProtectionError("schema_error")
+    meta = db.execute("SELECT * FROM contract_meta").fetchone()
+    if meta["registry_digest"] != store.manifest["registry_digest"]:
+        raise ProtectionError("provenance_error")
+    db.execute(
+        "CREATE TABLE registry_amendments (amendment_id INTEGER PRIMARY KEY, "
+        "authorization TEXT NOT NULL, old_registry_digest TEXT NOT NULL, "
+        "new_registry_digest TEXT NOT NULL, engines_json TEXT NOT NULL, wall REAL NOT NULL, "
+        "mono REAL NOT NULL, boot TEXT NOT NULL)"
+    )
+    _commit(db, root)
+    return store
+
 def migrate_legacy(root, *, manifest, authorization) -> Store | Refusal:
     """Offline maintenance; the caller must stop all cooperative senders first.
 
@@ -1910,8 +2101,14 @@ def migrate_legacy(root, *, manifest, authorization) -> Store | Refusal:
     try:
         store = Store(root, approved, approved['mode'])
         with store._locked(migration=True) as db:
-            if db.execute('PRAGMA user_version').fetchone()[0] == VERSION:
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            audit_table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_amendments'"
+            ).fetchone()
+            if version == VERSION and audit_table:
                 return store
+            if version == 2 and not audit_table:
+                return _migrate_v2_schema(store, root, db)
             now = _clock()
             if not _valid_clock(now):
                 raise ProtectionError('clock_error')
