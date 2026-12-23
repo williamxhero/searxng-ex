@@ -53,11 +53,7 @@ class RegistryAmendmentContractTest(unittest.TestCase):
             with self.subTest(name=name):
                 new = copy.deepcopy(old)
                 mutate(new[1] if name in ("quark", "unselected") else new[0])
-                engines = (
-                    ("quark",)
-                    if name == "quark"
-                    else (("bing",) if name == "unselected" else ("bing",))
-                )
+                engines = ("quark",) if name == "quark" else (("bing",) if name == "unselected" else ("bing",))
                 with self.assertRaises(ProtectionError):
                     _validate_registry_amendment(old, new, engines)
 
@@ -72,9 +68,7 @@ class RegistryAmendmentContractTest(unittest.TestCase):
             with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
                 self.assertIsNotNone(
-                    db.execute(
-                        "SELECT name FROM sqlite_master WHERE name='registry_amendments'"
-                    ).fetchone()
+                    db.execute("SELECT name FROM sqlite_master WHERE name='registry_amendments'").fetchone()
                 )
 
     def test_migrates_existing_v2_ledger_before_amendment(self):
@@ -87,11 +81,7 @@ class RegistryAmendmentContractTest(unittest.TestCase):
         engines = real_registry()
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as parent:
             root = Path(parent) / "ledger"
-            boot = (
-                Path("/proc/sys/kernel/random/boot_id")
-                .read_text(encoding="ascii")
-                .strip()
-            )
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
             initialize_fixture(
                 root,
                 registry=engines,
@@ -100,15 +90,11 @@ class RegistryAmendmentContractTest(unittest.TestCase):
             manifest = fixture_manifest(root, engines)
             with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
                 db.execute("DROP TABLE registry_amendments")
-            result = migrate_legacy(
-                root, manifest=manifest, authorization="schema-upgrade"
-            )
+            result = migrate_legacy(root, manifest=manifest, authorization="schema-upgrade")
             self.assertFalse(hasattr(result, "reason"), repr(result))
             with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
                 self.assertIsNotNone(
-                    db.execute(
-                        "SELECT name FROM sqlite_master WHERE name='registry_amendments'"
-                    ).fetchone()
+                    db.execute("SELECT name FROM sqlite_master WHERE name='registry_amendments'").fetchone()
                 )
 
     def test_production_session_amends_atomically_and_replays_refuse(self):
@@ -126,11 +112,7 @@ class RegistryAmendmentContractTest(unittest.TestCase):
         new[0]["profile"]["live_hold"] = False
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as parent:
             root = Path(parent) / "ledger"
-            boot = (
-                Path("/proc/sys/kernel/random/boot_id")
-                .read_text(encoding="ascii")
-                .strip()
-            )
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
             initialize_fixture(
                 root,
                 registry=old,
@@ -156,15 +138,11 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                 patch("wag_protection.contract.PRODUCTION_ROOT", root),
                 patch.object(ledger, "validate_manifest", return_value=new_manifest),
                 patch.object(ledger.os, "geteuid", return_value=0),
-                patch.object(
-                    ledger, "_read_systemd_unit_inventory", return_value=units
-                ),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
                 patch.object(
                     ledger,
                     "_read_systemd_unit_snapshot",
-                    side_effect=lambda unit: next(
-                        item for item in snapshot if item["unit"] == unit
-                    ),
+                    side_effect=lambda unit: next(item for item in snapshot if item["unit"] == unit),
                 ),
                 patch.object(ledger, "_systemd_processes", return_value=()),
                 patch.object(ledger, "_systemd_process", return_value=None),
@@ -191,34 +169,24 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     proof.approved_manifest["registry"],
                     session._amendment_engines,
                 )
-                result = amend_registry(
-                    root, authorization="registry:test", proof=proof
-                )
+                result = amend_registry(root, authorization="registry:test", proof=proof)
                 if isinstance(result, Refusal):
                     self.fail(result.reason)
                 self.assertEqual(result.engines, ("bing",))
-                replay = amend_registry(
-                    root, authorization="registry:test", proof=proof
-                )
+                replay = amend_registry(root, authorization="registry:test", proof=proof)
                 self.assertEqual(replay.reason, "capability_refused")
                 with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
                     self.assertEqual(
-                        db.execute(
-                            "SELECT registry_digest FROM contract_meta"
-                        ).fetchone()[0],
+                        db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
                         json_digest(new),
                     )
                     self.assertEqual(
-                        db.execute(
-                            "SELECT COUNT(*) FROM registry_amendments"
-                        ).fetchone()[0],
+                        db.execute("SELECT COUNT(*) FROM registry_amendments").fetchone()[0],
                         1,
                     )
                     self.assertIn(
                         '"live_hold":false',
-                        db.execute(
-                            "SELECT profile_json FROM engine_identities WHERE engine='bing'"
-                        ).fetchone()[0],
+                        db.execute("SELECT profile_json FROM engine_identities WHERE engine='bing'").fetchone()[0],
                     )
                 session.close()
 
