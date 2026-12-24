@@ -3211,7 +3211,9 @@ class SystemdWitnessContractTest(unittest.TestCase):
     def test_production_terminated_sender_rejects_empty_ledger(self):
         self._check_terminated_sender(None)
 
-    def _check_terminated_sender(self, caller, *, lock_busy=False):  # pylint: disable=too-many-locals
+    def _check_terminated_sender(
+        self, caller, *, lock_busy=False
+    ):  # pylint: disable=too-many-locals,too-many-statements
         import itertools
         from wag_protection import ledger
 
