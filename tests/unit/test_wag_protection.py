@@ -3202,13 +3202,16 @@ class SystemdWitnessContractTest(unittest.TestCase):
     def test_production_terminated_sender_accepts_stopped_service_proof(self):
         self._check_terminated_sender("native_search")
 
-    def test_production_terminated_sender_rejects_standalone_probe(self):
+    def test_production_terminated_sender_accepts_stopped_probe_dispatch_proof(self):
         self._check_terminated_sender("probe")
+
+    def test_production_probe_recovery_refuses_live_dispatch_lock_without_mutation(self):
+        self._check_terminated_sender("probe", lock_busy=True)
 
     def test_production_terminated_sender_rejects_empty_ledger(self):
         self._check_terminated_sender(None)
 
-    def _check_terminated_sender(self, caller):  # pylint: disable=too-many-locals
+    def _check_terminated_sender(self, caller, *, lock_busy=False):  # pylint: disable=too-many-locals
         import itertools
         from wag_protection import ledger
 
@@ -3226,12 +3229,18 @@ class SystemdWitnessContractTest(unittest.TestCase):
             manifest["mode"] = "production"
             if caller is not None:
                 store = self_api.open_store(root, manifest=fixture_manifest(root, engines), mode="synthetic")
+                def interrupt_after_second_reservation():
+                    context = ledger.CURRENT_DISPATCH.get()
+                    self.assertIsNotNone(context)
+                    context.reserve("proxy_connect")
+                    raise SystemExit(0)
                 with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
                     store.run_engine(
-                        "bing", caller=caller, deadline_mono=1003.0, build=lambda: sys.exit(0), send=None, parse=None
+                        "bing", caller=caller, deadline_mono=1003.0,
+                        build=interrupt_after_second_reservation, send=None, parse=None,
                     )
                 with sqlite3.connect(root / "ledger.sqlite") as db:
-                    self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,)])
+                    self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,), (None,)])
                     db.execute("UPDATE attempts SET phase='proxy_connect', connection_attempted=1, http_attempted=1")
             units = ledger.PRODUCTION_SENDER_UNITS
 
@@ -3267,29 +3276,48 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 )
                 self.assertNotIsInstance(session, self_api.Refusal)
                 proof = session.seal()
-                result = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
-                if caller != "native_search":
+                lock_fd = None
+                if lock_busy:
+                    import fcntl
+
+                    lock_fd = os.open(root / "lock", os.O_RDWR)
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    result = self_api.recover(
+                        root, authorization=authorization, decision="terminated_sender", proof=proof
+                    )
+                finally:
+                    if lock_fd is not None:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                        os.close(lock_fd)
+                if lock_busy:
+                    self.assertEqual(result.reason, "lock_busy")
+                    with sqlite3.connect(root / "ledger.sqlite") as db:
+                        self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,), (None,)])
+                        self.assertEqual(db.execute("SELECT count(*) FROM recoveries").fetchone(), (0,))
+                        self.assertEqual(db.execute("SELECT count(*) FROM pauses").fetchone(), (0,))
+                    session.close()
+                    return
+                if caller is None:
                     self.assertEqual(result.reason, "evidence_unknown")
                     with sqlite3.connect(root / "ledger.sqlite") as db:
-                        self.assertEqual(
-                            db.execute("SELECT outcome FROM attempts").fetchall(), [] if caller is None else [(None,)]
-                        )
+                        self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [])
                         self.assertEqual(db.execute("SELECT count(*) FROM recoveries").fetchone(), (0,))
                     session.close()
                     return
                 self.assertIs(type(result), self_api.RecoveryResult)
                 self.assertEqual(
-                    (result.decision, result.terminated_count, result.reanchored_count), ("terminated_sender", 1, 0)
+                    (result.decision, result.terminated_count, result.reanchored_count), ("terminated_sender", 2, 0)
                 )
                 with sqlite3.connect(root / "ledger.sqlite") as db:
                     self.assertEqual(
                         db.execute("SELECT outcome,phase FROM attempts").fetchall(),
-                        [("unknown_terminated", "proxy_connect")],
+                        [("unknown_terminated", "proxy_connect"), ("unknown_terminated", "proxy_connect")],
                     )
                     self.assertEqual(
                         db.execute("SELECT engine,strikes,until FROM pauses").fetchall(), [("bing", 1, 2800.0)]
                     )
-                    self.assertEqual(db.execute("SELECT count(*) FROM recovery_attempts").fetchone(), (1,))
+                    self.assertEqual(db.execute("SELECT count(*) FROM recovery_attempts").fetchone(), (2,))
                 replay = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
                 self.assertEqual(replay.reason, "capability_refused")
                 session.close()

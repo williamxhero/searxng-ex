@@ -2009,11 +2009,14 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
                 if ids != [row['attempt_id'] for row in unfinished]:
                     raise ProtectionError('evidence_unknown')
             elif decision == 'terminated_sender':
-                # The stopped systemd inventory covers native searches only.
-                # The complete ledger snapshot was rechecked under this transaction.
+                # The stopped systemd inventory covers native searches. Standalone probe
+                # dispatches hold this same flock across their complete send callback, so
+                # acquiring it above excludes an active cooperative probe sender. The full
+                # ledger snapshot was rechecked under this transaction before changing rows.
+                callers = {row['caller'] for row in unfinished}
                 if (len({row['dispatch_id'] for row in unfinished}) != 1
-                        or any(row['caller'] != 'native_search' or row['source'] != 'v2'
-                               for row in unfinished)):
+                        or len(callers) != 1 or not callers.issubset({'native_search', 'probe'})
+                        or any(row['source'] != 'v2' for row in unfinished)):
                     raise ProtectionError('evidence_unknown')
             elif unfinished:
                 raise ProtectionError('evidence_unknown')
