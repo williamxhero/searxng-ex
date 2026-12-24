@@ -3,6 +3,12 @@
 AI Policy
 =========
 
+Owner Policy for This Downstream Fork
+-------------------------------------
+
+This repository is the owner-controlled `williamxhero/searxng-ex` fork used only for the WAG integration. The repository owner may expressly authorize OpenAI Codex to act as the primary implementation and PR-text author for changes in this fork. Such work must disclose the tool and its scope, must not claim human authorship, and must be validated with exact-commit tests and CI. The owner may accept the recorded evidence without rewriting the implementation or PR text. This exception applies only to this fork and does not authorize submitting AI-authored work to `searxng/searxng`, upstream issues, or upstream discussion channels. Upstream's policy remains unchanged.
+
+This owner-specific rule overrides the authorship, human-understanding, and human-written-description restrictions below only for changes expressly authorized for this fork.
 Restrictions on Generative AI Usage
 -----------------------------------
 - **All AI usage in any form must be disclosed.** You must state the tool you used (e.g. Claude Code, Cursor, Amp) along with the extent that the work was AI-assisted.
