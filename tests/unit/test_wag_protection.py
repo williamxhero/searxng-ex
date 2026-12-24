@@ -3236,8 +3236,12 @@ class SystemdWitnessContractTest(unittest.TestCase):
                     raise SystemExit(0)
                 with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
                     store.run_engine(
-                        "bing", caller=caller, deadline_mono=1003.0,
-                        build=interrupt_after_second_reservation, send=None, parse=None,
+                        "bing",
+                        caller=caller,
+                        deadline_mono=1003.0,
+                        build=interrupt_after_second_reservation,
+                        send=None,
+                        parse=None,
                     )
                 with sqlite3.connect(root / "ledger.sqlite") as db:
                     self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,), (None,)])
