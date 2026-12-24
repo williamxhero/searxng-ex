@@ -3229,11 +3229,13 @@ class SystemdWitnessContractTest(unittest.TestCase):
             manifest["mode"] = "production"
             if caller is not None:
                 store = self_api.open_store(root, manifest=fixture_manifest(root, engines), mode="synthetic")
+
                 def interrupt_after_second_reservation():
                     context = ledger.CURRENT_DISPATCH.get()
                     self.assertIsNotNone(context)
                     context.reserve("proxy_connect")
                     raise SystemExit(0)
+
                 with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
                     store.run_engine(
                         "bing",
