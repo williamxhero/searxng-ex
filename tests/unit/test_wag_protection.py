@@ -3020,6 +3020,7 @@ class SystemdWitnessContractTest(unittest.TestCase):
                 ),
             ]
             self.assertIn("web-access-transient.service", _read_systemd_unit_inventory())
+            self.assertIn("--plain", run.call_args.args[0])
 
     def test_timer_cgroup_is_empty_but_service_cgroup_must_be_unique(self):
         from wag_protection.ledger import _validate_systemd_unit_inventory
@@ -3195,6 +3196,101 @@ class SystemdWitnessContractTest(unittest.TestCase):
                     proof=proof,
                 )
                 self.assertIsInstance(replay, self_api.Refusal)
+                self.assertEqual(replay.reason, "capability_refused")
+                session.close()
+
+    def test_production_terminated_sender_accepts_stopped_service_proof(self):
+        self._check_terminated_sender("native_search")
+
+    def test_production_terminated_sender_rejects_standalone_probe(self):
+        self._check_terminated_sender("probe")
+
+    def test_production_terminated_sender_rejects_empty_ledger(self):
+        self._check_terminated_sender(None)
+
+    def _check_terminated_sender(self, caller):  # pylint: disable=too-many-locals
+        import itertools
+        from wag_protection import ledger
+
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as parent:
+            root = Path(parent) / "production-terminated-sender-fixture"
+            engines = registry()
+            now = {
+                "wall": 21000.0,
+                "mono": 1000.0,
+                "boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+            }
+            self_api = __import__("wag_protection")
+            self_api.initialize_fixture(root, registry=engines, clock=lambda: dict(now))
+            manifest = fixture_manifest(root, engines)
+            manifest["mode"] = "production"
+            if caller is not None:
+                store = self_api.open_store(root, manifest=fixture_manifest(root, engines), mode="synthetic")
+                with patch.object(ledger, "_clock", return_value=dict(now)), self.assertRaises(SystemExit):
+                    store.run_engine(
+                        "bing", caller=caller, deadline_mono=1003.0, build=lambda: sys.exit(0), send=None, parse=None
+                    )
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT outcome FROM attempts").fetchall(), [(None,)])
+                    db.execute("UPDATE attempts SET phase='proxy_connect', connection_attempted=1, http_attempted=1")
+            units = ledger.PRODUCTION_SENDER_UNITS
+
+            def snapshot(unit, stopped):
+                timer = unit.endswith(".timer")
+                return {
+                    "unit": unit,
+                    "load": "masked" if stopped else "loaded",
+                    "active": "inactive",
+                    "sub": "dead",
+                    "pid": 0,
+                    "cgroup": "" if timer or stopped else "/system.slice/" + unit,
+                    "masked": stopped,
+                }
+
+            after = [snapshot(unit, True) for unit in units]
+            show_results = list(itertools.chain(after, after, after, after))
+            process_results = [(), (), (), ()]
+            with (
+                patch.object(ledger, "PRODUCTION_ROOT", root),
+                patch("wag_protection.contract.PRODUCTION_ROOT", root),
+                patch.object(ledger, "validate_manifest", return_value=manifest),
+                patch.object(ledger.os, "geteuid", return_value=0),
+                patch.object(ledger, "_read_systemd_unit_inventory", return_value=units),
+                patch.object(ledger, "_read_systemd_unit_snapshot", side_effect=show_results),
+                patch.object(ledger, "_systemd_processes", side_effect=process_results),
+                patch.object(ledger, "_systemd_process", return_value=None),
+                patch.object(ledger, "_clock", side_effect=[dict(now)] * 4),
+            ):
+                authorization = "synthetic:isolated-terminated-sender-proof"
+                session = self_api.begin_production_maintenance(
+                    root, manifest=manifest, authorization=authorization, decision="terminated_sender"
+                )
+                self.assertNotIsInstance(session, self_api.Refusal)
+                proof = session.seal()
+                result = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
+                if caller != "native_search":
+                    self.assertEqual(result.reason, "evidence_unknown")
+                    with sqlite3.connect(root / "ledger.sqlite") as db:
+                        self.assertEqual(
+                            db.execute("SELECT outcome FROM attempts").fetchall(), [] if caller is None else [(None,)]
+                        )
+                        self.assertEqual(db.execute("SELECT count(*) FROM recoveries").fetchone(), (0,))
+                    session.close()
+                    return
+                self.assertIs(type(result), self_api.RecoveryResult)
+                self.assertEqual(
+                    (result.decision, result.terminated_count, result.reanchored_count), ("terminated_sender", 1, 0)
+                )
+                with sqlite3.connect(root / "ledger.sqlite") as db:
+                    self.assertEqual(
+                        db.execute("SELECT outcome,phase FROM attempts").fetchall(),
+                        [("unknown_terminated", "proxy_connect")],
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT engine,strikes,until FROM pauses").fetchall(), [("bing", 1, 2800.0)]
+                    )
+                    self.assertEqual(db.execute("SELECT count(*) FROM recovery_attempts").fetchone(), (1,))
+                replay = self_api.recover(root, authorization=authorization, decision="terminated_sender", proof=proof)
                 self.assertEqual(replay.reason, "capability_refused")
                 session.close()
 

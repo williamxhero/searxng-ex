@@ -1118,7 +1118,7 @@ _SYSTEMD_RELEVANT_PREFIXES = ("searxng", "web-access", "wag-")
 def _read_systemd_unit_inventory():
     commands = (
         ("list-unit-files", "--no-pager", "--no-legend"),
-        ("list-units", "--all", "--type=service,timer", "--no-pager", "--no-legend"),
+        ("list-units", "--all", "--plain", "--type=service,timer", "--no-pager", "--no-legend"),
     )
     units = set()
     for command in commands:
@@ -1437,7 +1437,7 @@ class _ProductionMaintenanceSession:
         if (
             not recovery_authorization(authorization)
             or type(decision) is not str
-            or decision not in ("clock_reanchor", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
         ):
             raise ProtectionError("capability_refused")
         root = canonical_path(root)
@@ -1848,7 +1848,7 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
             or proof._issuance is not _MAINTENANCE_TOKEN
             or authorization != capability.authorization
             or decision != capability.decision
-            or decision not in ("clock_reanchor", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
             or root != PRODUCTION_ROOT
             or proof.sender_units != session._units
             or proof.sender_processes != session._before_processes
@@ -1980,7 +1980,7 @@ def amend_registry(root, *, authorization, proof) -> RegistryAmendmentResult | R
         return Refusal("storage_error")
 
 def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal:
-    """Audited synthetic-only maintenance. Never returns a sending permit."""
+    """Audited maintenance under a bound witness. Never returns a sending permit."""
     if (not recovery_authorization(authorization) or type(decision) is not str
             or decision not in RECOVERY_DECISIONS or decision == "registry_amendment"):
         return Refusal('capability_refused')
@@ -2007,6 +2007,13 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
             if type(proof) is RecoveryProofV1:
                 ids = sorted(attempt_id for binding in proof.sender_bindings for attempt_id in binding.attempt_ids)
                 if ids != [row['attempt_id'] for row in unfinished]:
+                    raise ProtectionError('evidence_unknown')
+            elif decision == 'terminated_sender':
+                # The stopped systemd inventory covers native searches only.
+                # The complete ledger snapshot was rechecked under this transaction.
+                if (len({row['dispatch_id'] for row in unfinished}) != 1
+                        or any(row['caller'] != 'native_search' or row['source'] != 'v2'
+                               for row in unfinished)):
                     raise ProtectionError('evidence_unknown')
             elif unfinished:
                 raise ProtectionError('evidence_unknown')
