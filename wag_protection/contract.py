@@ -468,7 +468,7 @@ def _installed_scripts_root():
     return canonical_path(sysconfig.get_path('scripts'))
 
 
-def _wheel_console_launchers(wheel_payload, distribution):
+def _wheel_console_launchers(wheel_payload, distribution, artifact_python=None):
     metadata_name = next(name for name in wheel_payload if name.endswith('.dist-info/METADATA'))
     entry_name = str(Path(metadata_name).with_name('entry_points.txt'))
     if entry_name not in wheel_payload:
@@ -486,9 +486,10 @@ def _wheel_console_launchers(wheel_payload, distribution):
     declarations = dict(parser.items('console_scripts', raw=True))
     if not declarations:
         return {}
-    scripts = _installed_scripts_root()
     root = _installed_path(distribution)
-    python = sys.executable
+    # Self-contained production bundles pin the interpreter even under uWSGI.
+    scripts = root / 'review_launchers' if artifact_python else _installed_scripts_root()
+    python = str(artifact_python) if artifact_python else sys.executable
     if (not Path(python).is_absolute() or str(Path(python)) != python
             or any(char.isspace() for char in python)):
         raise ValueError('unsupported launcher interpreter')
@@ -608,7 +609,7 @@ def _validate_wheel_metadata(wheel_name, wheel_payload, distribution, version):
         raise ValueError('wheel metadata mismatch')
 
 
-def _validate_dependency_provenance(distributions, wheels, files, mode):
+def _validate_dependency_provenance(distributions, wheels, files, mode, python):
     if not isinstance(distributions, dict) or not isinstance(wheels, dict):
         raise ValueError('invalid dependencies')
     if mode == 'production' and (not distributions or not wheels):
@@ -633,6 +634,10 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
         key = (Path(relative).name, digest)
         wheel_locations.setdefault(key, []).append(relative)
 
+    module_root = canonical_path(Path(__file__).resolve().parent.parent)
+    reviewed = {path for path in files if path.startswith('review_launchers/')}
+    artifact_python = python if mode == 'production' and reviewed else None
+    claimed = set()
     wheel_distributions = set()
     for name, expected in wheels.items():
         if Path(name).name != name or not name.endswith('.whl') or not hex_value(expected, 64):
@@ -650,13 +655,18 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
         wheel_payload = _wheel_payload(canonical_path(Path(__file__).resolve().parent.parent / wheel_path))
         _validate_wheel_metadata(name, wheel_payload, distribution, version)
         installed_distribution = installed[distribution][1]
-        launchers = _wheel_console_launchers(wheel_payload, installed_distribution)
+        if artifact_python and _installed_path(installed_distribution) != module_root:
+            raise ValueError('unexpected distribution root')
+        launchers = _wheel_console_launchers(wheel_payload, installed_distribution, artifact_python)
+        if artifact_python:
+            if claimed.intersection(launchers):
+                raise ValueError('duplicate artifact launcher')
+            claimed.update(launchers)
         installed_payload = _installed_payload(installed_distribution, launchers, wheel_payload)
         if not (set(wheel_payload) | set(launchers)).issubset(installed_payload):
             raise ValueError('installed payload mismatch')
         metadata_name = next(path for path in wheel_payload if path.endswith('.dist-info/METADATA'))
         record_name = str(Path(metadata_name).with_name('RECORD'))
-        module_root = canonical_path(Path(__file__).resolve().parent.parent)
         for payload_name, (digest, size, _) in installed_payload.items():
             if payload_name in launchers:
                 continue
@@ -674,6 +684,8 @@ def _validate_dependency_provenance(distributions, wheels, files, mode):
                 if files.get(relative) != digest:
                     raise ValueError('unapproved installation output')
         wheel_distributions.add(distribution)
+    if artifact_python and claimed != reviewed:
+        raise ValueError('artifact launcher inventory mismatch')
     if mode == 'production' and wheel_distributions != set(installed):
         raise ValueError('incomplete dependency provenance')
 
@@ -783,7 +795,7 @@ def validate_manifest(manifest, root, mode):
     if any(name not in files for name in required_files):
         raise ValueError('missing native artifact file')
     _validate_loaded_sources(module_root, files)
-    _validate_dependency_provenance(manifest['distributions'], manifest['wheels'], files, mode)
+    _validate_dependency_provenance(manifest['distributions'], manifest['wheels'], files, mode, python)
     registry = validate_registry(manifest['registry'])
     if json_digest(registry) != manifest['registry_digest']:
         raise ValueError('registry mismatch')

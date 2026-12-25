@@ -84,6 +84,50 @@ assert not list(pathlib.Path(sys.argv[1]).iterdir())
             self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
 
 
+class LauncherTest(unittest.TestCase):
+    # pylint: disable=protected-access
+
+    def test_artifact_launcher_requires_exact_reviewed_path_and_contents(self):
+        from importlib.metadata import PathDistribution
+        from wag_protection import contract
+
+        with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp:
+            root = Path(tmp)
+            info = root / 'example-1.dist-info'
+            info.mkdir()
+            distribution = PathDistribution(info)
+            payload = {
+                'example-1.dist-info/METADATA': (None, None, b''),
+                'example-1.dist-info/entry_points.txt': (None, None, b'[console_scripts]\nexample = demo:main\n'),
+            }
+            name = 'review_launchers/example'
+            python = Path('/usr/bin/python3.12')
+            with patch.object(sys, 'executable', '/usr/bin/uwsgi'):
+                launchers = contract._wheel_console_launchers(payload, distribution, python)
+            path, contents = launchers[name]
+            self.assertEqual(path, root / name)
+            self.assertTrue(contents.startswith(b'#!/usr/bin/python3.12\n'))
+            path.parent.mkdir()
+            path.write_bytes(contents)
+            record = info / 'RECORD'
+            record.write_text(name + ',,\n', encoding='utf-8')
+            self.assertIn(name, contract._installed_payload(distribution, launchers, payload))
+            for wrong in ('../bin/example', 'review_launchers/../example'):
+                record.write_text(wrong + ',,\n', encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    contract._installed_payload(distribution, launchers, payload)
+            record.write_text(name + ',,\n', encoding='utf-8')
+            path.unlink()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                contract._installed_payload(distribution, launchers, payload)
+            path.write_bytes(contents.replace(b'/usr/bin/python3.12', b'/usr/bin/uwsgi'))
+            with self.assertRaises(ValueError):
+                contract._installed_payload(distribution, launchers, payload)
+            path.write_bytes(contents + b'# changed')
+            with self.assertRaises(ValueError):
+                contract._installed_payload(distribution, launchers, payload)
+
+
 class ForkCleanupTest(unittest.TestCase):
     def test_owned_child_cleanup_reaps_normal_and_stalled_forks(self):
         import signal
