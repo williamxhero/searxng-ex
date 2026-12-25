@@ -28,7 +28,7 @@ from .contract import (
     CALLERS, OUTCOMES, PHASES, REASONS, PRODUCTION_ROOT, VERSION,
     EngineFailure, EngineOutcome, ProtectionError, Refusal, canonical_json, canonical_path, finite,
     hex_value, json_digest, load_json, validate_evidence, validate_manifest, validate_registry,
-    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, RegistryAmendmentResult, SenderBinding,
+    MaintenanceCapability, PoisonSelection, ProductionRecoveryProof, RecoveryProofV1, RecoveryResult, RegistryAmendmentResult, ReleaseClaimInspection, SenderBinding,
     RECOVERY_DECISIONS, recovery_authorization, _MAINTENANCE_TOKEN,
 )
 
@@ -851,6 +851,49 @@ class Store:
                 _commit(db, self.root, completion=True)
                 (self.root / _COMPLETION_PENDING).unlink()
                 return evidence
+        except ProtectionError as error:
+            return Refusal(error.reason)
+        except (OSError, sqlite3.Error):
+            return Refusal('storage_error')
+        except (ValueError, TypeError, KeyError):
+            return Refusal('schema_error')
+
+    def reconcile_release_claim(self, release_id, artifact_digest, config_digest, *, max_age_s=60):
+        """Inspect one claim without mutating it or admitting a new request."""
+        try:
+            self._release_fingerprint(release_id, artifact_digest, config_digest)
+            if not finite(max_age_s) or max_age_s > 60:
+                return Refusal('deadline_exceeded')
+            with self._locked(readonly=True) as db:
+                now = _clock()
+                row = db.execute(
+                    'SELECT * FROM release_checks WHERE release_id=?', (release_id,)
+                ).fetchone()
+                if row is None or row['artifact_digest'] != artifact_digest or row['config_digest'] != config_digest:
+                    return Refusal('release_consumed')
+                boot_matches = row['boot'] == now['boot']
+                age_s = None
+                if boot_matches and row['finished_mono'] is not None:
+                    age_s = now['mono'] - row['finished_mono']
+                evidence_state = 'absent'
+                if row['evidence_json'] is not None:
+                    try:
+                        evidence = validate_evidence(load_json(row['evidence_json']))
+                    except (ValueError, TypeError, KeyError):
+                        evidence_state = 'invalid'
+                    else:
+                        if (evidence['release_id'] != release_id
+                                or evidence['artifact_digest'] != artifact_digest
+                                or evidence['config_digest'] != config_digest):
+                            evidence_state = 'invalid'
+                        elif age_s is not None and 0 <= age_s <= max_age_s:
+                            evidence_state = 'valid'
+                        else:
+                            evidence_state = 'stale'
+                return ReleaseClaimInspection(
+                    release_id, row['state'], bool(row['ingress_used']), evidence_state,
+                    boot_matches, age_s,
+                )
         except ProtectionError as error:
             return Refusal(error.reason)
         except (OSError, sqlite3.Error):
