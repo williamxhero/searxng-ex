@@ -325,7 +325,13 @@ class DispatchNotification:
     def _record_reservation(self):
         self._check_pid()
         if self._worker != threading.get_ident():
-            raise ProtectionError('capability_refused')
+            # CONNECT reserves the origin request on the bound event-loop task.
+            # Only accounting crosses this bridge. Publication stays worker-only.
+            context = CURRENT_DISPATCH.get()
+            if (context is None or context.observer is not self or context.owner_thread != self._worker
+                    or context.phase != 'send' or context.async_thread != threading.get_ident()):
+                raise ProtectionError('capability_refused')
+            context.check_identity()
         with self._lock:
             self._reservations += 1
 
@@ -923,7 +929,7 @@ class Dispatch:
         self.armed_row = None
         self.proxy_connect = False
 
-    def check_deadline(self):
+    def check_identity(self):
         if (not self.active or self.pid != os.getpid() or CURRENT_DISPATCH.get() is not self
                 or threading.get_ident() not in (self.owner_thread, self.async_thread)):
             raise ProtectionError('capability_refused')
@@ -932,6 +938,9 @@ class Dispatch:
 
             if asyncio.current_task() is not self.async_task:
                 raise ProtectionError('capability_refused')
+
+    def check_deadline(self):
+        self.check_identity()
         if (self.observer is not None and self.observer.cancelled) or time.monotonic() >= self.deadline:
             if self.observer is not None:
                 self.unfinished = True

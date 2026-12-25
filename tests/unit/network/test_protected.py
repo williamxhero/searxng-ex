@@ -1155,6 +1155,28 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         self.assertEqual(ref['reason'], 'route_unsupported')
         self.assertEqual((self.tls_server.accepts, self.tls_server.headers, len(self.client_sockets)), (0, 0, 0))
 
+    def test_native_proxy_reservations_with_dispatch_observer(self):
+        import sqlite3
+        from flask import Flask
+
+        route = {'all://': [f'http://127.0.0.1:{self.server.server_port}']}
+        search, root, _ = self.native_search_fixture(bing_proxies=route)
+        self.server.tunnel_port = self.tls_server.server_port
+        with Flask('protected-native-test').test_request_context('/search'):
+            search.search()
+        summary = search.outbound_protection
+        bing = next(item for item in summary['engines'] if item['engine'] == 'bing')
+        self.assertEqual(bing['outcome'], 'ok', bing)
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual((bing['reservations'], bing['connection_attempts'], bing['http_attempts']), (2, 1, 2))
+        self.assertEqual((self.server.connect_headers, self.tls_server.headers), (1, 2))
+        with sqlite3.connect(root / 'ledger.sqlite') as db:
+            rows = db.execute(
+                "SELECT phase,outcome,connection_attempted,http_attempted FROM attempts WHERE engine='bing' "
+                "ORDER BY attempt_id"
+            ).fetchall()
+        self.assertEqual(rows, [('proxy_connect', 'ok', 1, 1), ('engine_http', 'ok', 0, 1)])
+
     def test_native_search_two_engines_same_query_complete_nonempty(self):
         import sqlite3
         from flask import Flask
@@ -1488,6 +1510,39 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
         self.assertEqual(result.outcome, 'ok')
         self.assertEqual(result.result_count, 1)
         self.assertEqual((result.reservations, result.connection_attempts, result.http_attempts), (1, 1, 1))
+
+    def test_reservation_notification_rejects_child_task_and_foreign_thread(self):
+        from searx.network.client import get_loop
+
+        observer = self.api.DispatchNotification()
+        refused = []
+
+        def account():
+            try:
+                observer._record_reservation()  # pylint: disable=protected-access
+            except self.api.ProtectionError as error:
+                refused.append(error.reason)
+
+        async def child():
+            account()
+
+        async def operation():
+            await asyncio.create_task(child())
+            await asyncio.to_thread(account)
+            return []
+
+        result = self.store.run_engine(
+            'quark',
+            caller='native_search',
+            deadline_mono=time.monotonic() + 3,
+            build=lambda: None,
+            send=lambda context, request: context.run_async(operation, get_loop()),
+            parse=lambda response: response,
+            observer=observer,
+        )
+        self.assertEqual(refused, ['capability_refused', 'capability_refused'])
+        self.assertEqual((result.outcome, result.reservations, observer.reservations), ('empty', 1, 1))
+        self.assertEqual((self.server.accepts, self.server.headers), (0, 0))
 
     def test_copied_context_child_task_refuses_before_real_socket_send(self):
         import httpx
