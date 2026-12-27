@@ -9,12 +9,11 @@ from tempfile import TemporaryDirectory
 
 import httpx
 from curl_cffi.requests.exceptions import ProxyError, RequestException
-from searx.network.client import CurlAsyncClient
 from mock import patch
 
 from searx import settings
 from searx.network.network import Network, NETWORKS
-from searx.network.client import get_loop, get_transport
+from searx.network.client import CurlAsyncClient, get_loop, get_transport
 from searx.network.network import get_network, initialize
 from tests import SearxTestCase
 

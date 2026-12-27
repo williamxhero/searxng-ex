@@ -1339,11 +1339,16 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
         async def capture_senders():
             return [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
 
+        # The shared loop can already own maintenance tasks from ordinary clients.
+        # Keep a strong snapshot so every task created during this search is checked.
+        existing_tasks = set(asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1))
+
         def cancel_handler():
             try:
                 if not self.tls_server.request_entered.wait(3):
                     raise AssertionError('native request did not reach TLS fixture')
-                sender_tasks.extend(asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1))
+                active = asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1)
+                sender_tasks.extend(task for task in active if task not in existing_tasks)
                 search.cancel()
             except BaseException as error:
                 controller_errors.append(error)
