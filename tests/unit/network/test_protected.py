@@ -1357,7 +1357,15 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
             self.assertFalse(self.tls_server.body_release.is_set(), 'peer was released before stop proof')
             self.assertEqual(controller_errors, [])
             self.assertTrue(sender_tasks)
-            self.assertTrue(all(task.done() for task in sender_tasks), 'sender Task is still pending')
+            pending = [task for task in sender_tasks if not task.done()]
+            if pending:
+                # Report only coroutine names and state, never arguments, URLs or frame locals.
+                details = [(task.get_coro().__qualname__, task.cancelling()) for task in pending]
+                engine = search.outbound_protection['engines'][0]
+                self.fail(
+                    f"sender Task is still pending: {details}, "
+                    f"status={engine['status']}, outcome={engine['outcome']}, reason={engine['reason']}"
+                )
             self.assertTrue(any(task.cancelled() for task in sender_tasks))
             sockets = [sock for sock, address in self.client_sockets if address[1] == self.tls_server.server_port]
             self.assertTrue(sockets)
