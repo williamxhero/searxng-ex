@@ -5,13 +5,11 @@
 """
 
 from json import loads
-import random
 from urllib.parse import urlencode
 
 import typing as t
 
 from dateutil import parser
-from lxml import html
 
 from searx.exceptions import SearxEngineAPIException
 from searx.extended_types import SXNG_Response
@@ -44,53 +42,47 @@ Possible values: "Websuche", "News".
 CACHE: EngineCache
 """Cache to store session codes (result of solved CAPTCHA)."""
 
-
-def init(_):
-    if tiger_category not in ("Websuche", "News"):
-        raise ValueError("invalid search category: %s" % tiger_category)
+_TIGER_SESSION_COOKIE = "Tiger.ch"
+_ASP_NET_SESSION_COOKIE = "ASP.NET_SessionId"
 
 
 def setup(engine_settings: dict[str, t.Any]) -> bool:
+    if tiger_category not in ("Websuche", "News"):
+        raise ValueError("invalid search category: %s" % tiger_category)
+
     global CACHE  # pylint: disable=global-statement
     CACHE = EngineCache(engine_settings["name"])
     return True
 
 
-def _obtain_session_code() -> str:
+def _obtain_session_code() -> tuple[str, str]:
     """The challenge works like this:
 
-    - We first generate 3 random numbers.
-    - Then we send them to /Human.svc/Make to get the operands (+, -) for the
-      math challenge (i.e. a simple calculation)
-    - Based on the operands, we calculate a result (usually done by the user by
-      hand)
+    - We send a request to /Human.svc/Make to get 2 operators Z1, Z2 (either "+" or "-")
+      and 3 operands M1, M2, M3 (usually numbers between 1 and 9).
+    - Based on the operands, we calculate the result (which would usually be done by
+      the website user by hand): result = M1 Z1 M2 Z2 M3 (e.g. ``9+3-5``).
     - We send the result of the math calculation to the server to obtain a
-      session "code" that has to be sent as cookie parameter for all searches
-
-    E.g., challenges look like ``19-3+5``.
+      session "Code" that has to be sent as cookie parameter for all searches.
     """
     cached_session = CACHE.get("session")
     if cached_session:
-        return cached_session
+        return cached_session.split("|")
 
-    results_page = get(f"{base_url}/checkCode.aspx")
-    doc = html.fromstring(results_page.text)
+    challenge_page = get(f"{base_url}/checkCode.aspx")
+    asp_session = challenge_page.cookies[_ASP_NET_SESSION_COOKIE]
+    if not asp_session:
+        raise SearxEngineAPIException("missing asp session cookie")
+    doc = challenge_page.html()
 
     extra_data: dict[str, str] = {}
     for extra_param in ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION"):
         extra_data[extra_param] = doc.xpath(f"//input[@name='{extra_param}']/@value")[0]
 
-    # var z1 = Math.floor((Math.random() * 8) + 11);
-    # var z2 = Math.floor((Math.random() * 8) + 1);
-    # var z3 = Math.floor((Math.random() * 8) + 1);
-    num1 = random.randint(11, 19)
-    num2 = random.randint(1, 9)
-    num3 = random.randint(1, 9)
-
-    challenge = get(f"{base_url}/Services/Human.svc/Make?M1={num1}&M2={num2}&M3={num3}", cookies=results_page.cookies)
-    signs = loads(challenge.json()["d"])[0]
-    sign1 = signs["Z1"]
-    sign2 = signs["Z2"]
+    challenge = get(f"{base_url}/Services/Human.svc/Make", cookies=challenge_page.cookies)
+    inputs = loads(challenge.json()["d"])[0]
+    sign1, sign2 = inputs["Z1"], inputs["Z2"]
+    num1, num2, num3 = inputs["M1"], inputs["M2"], inputs["M3"]
 
     result = num1
     for num, sign in [(num2, sign1), (num3, sign2)]:
@@ -108,31 +100,34 @@ def _obtain_session_code() -> str:
 
     challenge_response = post(
         f"{base_url}/checkCode.aspx",
-        cookies=results_page.cookies,
+        cookies=challenge_page.cookies,
         data=data,
     )
 
-    cookie = challenge_response.cookies["Tiger.ch"]
+    cookie = challenge_response.cookies[_TIGER_SESSION_COOKIE]
     code = extr(cookie, "Code=", "&")
     if not code:
         raise SearxEngineAPIException("failed to obtain session code")
 
-    CACHE.set("session", code, expire=60 * 24 * 60 * 60)  # cookie is valid for two months
-    return code
+    CACHE.set("session", f"{code}|{asp_session}", expire=60 * 24 * 60 * 60)  # cookie is valid for two months
+    return code, asp_session
 
 
 def request(query: str, params: "OnlineParams"):
-    code = _obtain_session_code()
+    code, asp_session = _obtain_session_code()
     args = {"w": query, "page": params["pageno"]}
     params["url"] = f"{base_url}/{tiger_category}?{urlencode(args)}"
     # Setting Checked=1 shows related search terms / suggestions
     # Language and country could be set with Lng= and Land= in the future
-    params["cookies"]["Tiger.ch"] = f"Tiger.ch=&Code={code}&Checked=1"
+    params["cookies"] = {
+        _TIGER_SESSION_COOKIE: f"Code={code}&Checked=1",
+        _ASP_NET_SESSION_COOKIE: asp_session,
+    }
 
 
 def response(resp: "SXNG_Response") -> EngineResults:
     res = EngineResults()
-    doc = html.fromstring(resp.text)
+    doc = resp.html()
 
     if tiger_category == "Websuche":
         for result in eval_xpath_list(doc, "//div[@id='mainContainer']//table/tr"):

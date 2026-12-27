@@ -491,6 +491,18 @@ class ResponseStream(httpx.AsyncByteStream):
             await self.stream.aclose()
 
 
+class GuardedResponse(httpx.Response):
+    """Expose the engine HTML parser while retaining HTTPX status exceptions."""
+
+    def html(self):
+        from lxml import html  # pylint: disable=import-outside-toplevel
+        return html.fromstring(self.text)
+
+    @property
+    def reason(self):
+        return self.reason_phrase
+
+
 class GuardedTransport(httpx.AsyncBaseTransport):
     """Original pinned HTTP/1 pool with durable before-header accounting."""
 
@@ -579,7 +591,7 @@ class GuardedTransport(httpx.AsyncBaseTransport):
         )
         with _map_errors():
             response = await self.pool.handle_async_request(core_request)
-        return httpx.Response(
+        return GuardedResponse(
             response.status,
             headers=response.headers,
             stream=ResponseStream(cast(CoreResponseStream, response.stream)),

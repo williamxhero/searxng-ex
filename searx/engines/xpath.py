@@ -72,7 +72,6 @@ Implementations
 
 from urllib.parse import urlencode
 
-from lxml import html
 from searx.utils import extract_text, extract_url, eval_xpath, eval_xpath_list
 from searx.network import raise_for_httperror
 from searx.result_types import EngineResults
@@ -157,6 +156,17 @@ Possible use-case: To set safesearch cookie.'''
 headers = {}
 '''Some engines might offer different result based headers.  Possible use-case:
 To set header to moderate.'''
+
+impersonate = ""
+"""Browser the HTTP client impersonates (TLS fingerprint and default headers),
+e.g. ``firefox``, or ``none`` to disable impersonation.  If empty, the
+network's default (``chrome``) is used.  Some sites drop requests with the
+default fingerprint:
+
+.. code:: yaml
+
+    impersonate: firefox
+"""
 
 method = 'GET'
 '''Some engines might require to do POST requests for search.'''
@@ -272,6 +282,9 @@ def request(query, params):
     params['soft_max_redirects'] = soft_max_redirects
     params['raise_for_httperror'] = False
 
+    if impersonate:
+        params["impersonate"] = impersonate
+
     return params
 
 
@@ -287,7 +300,7 @@ def response(resp) -> EngineResults:  # pylint: disable=too-many-branches
     if not resp.text:
         return results
 
-    dom = html.fromstring(resp.text)
+    dom = resp.html()
     is_onion = 'onions' in categories
 
     if results_xpath:

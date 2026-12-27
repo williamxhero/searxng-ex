@@ -87,7 +87,7 @@ class ResultContainer:
             return json.loads(self._outbound_protection) if self._outbound_protection is not None else None
 
     def set_outbound_protection(self, snapshot):
-        # Publish once, detached from worker and caller-owned mutable objects.
+        """Publish one detached, immutable protection result snapshot."""
         encoded = json.dumps(snapshot, allow_nan=False, sort_keys=True)
         with self._lock:
             if self._closed or self._outbound_protection is not None:
@@ -204,6 +204,8 @@ class ResultContainer:
             if self._closed:
                 return
             self._closed = True
+            # infobox with images first
+            self.infoboxes.sort(key=lambda infobox: not infobox.img_src)
 
             for result in self.main_results_map.values():
                 result.score = calculate_score(result, result.priority)
