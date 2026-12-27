@@ -2802,6 +2802,46 @@ store.run_engine('bing', caller='probe', deadline_mono=103.0,
         assert isinstance(snapshot, self.api.Refusal)
         self.assertEqual(snapshot.reason, 'evidence_unknown')
 
+    def test_reconcile_release_claim_is_read_only_and_binds_exact_identity(self):
+        store = self.open()
+        assert not isinstance(store, self.api.Refusal)
+        release_id = '6' * 32
+        artifact, config = self.manifest['artifact_digest'], self.manifest['config_digest']
+        receipt = store.claim_release(release_id, artifact, config, self.now['mono'] + 10)
+        assert not isinstance(receipt, self.api.Refusal)
+
+        def interrupted_operation():
+            ingress = self.open()
+            assert not isinstance(ingress, self.api.Refusal)
+            self.assertIs(ingress.consume_release_ingress(release_id, artifact, config), True)
+            raise RuntimeError('synthetic unknown claim')
+
+        self.assertEqual(
+            store.run_release_check(receipt, interrupted_operation).reason,
+            'evidence_unknown',
+        )
+        inspected = store.reconcile_release_claim(release_id, artifact, config)
+        self.assertEqual(inspected.state, 'unknown')
+        self.assertTrue(inspected.ingress_used)
+        self.assertEqual(inspected.evidence_state, 'absent')
+        self.assertTrue(inspected.boot_matches)
+        self.assertIsNone(inspected.age_s)
+
+        with sqlite3.connect(self.root / 'ledger.sqlite') as db:
+            self.assertEqual(
+                db.execute(
+                    'SELECT state,ingress_used,evidence_json FROM release_checks WHERE release_id=?',
+                    (release_id,),
+                ).fetchone(),
+                ('unknown', 1, None),
+            )
+        wrong = store.reconcile_release_claim(release_id, 'a' * 64, config)
+        self.assertIsInstance(wrong, self.api.Refusal)
+        self.assertEqual(wrong.reason, 'release_consumed')
+        invalid = store.reconcile_release_claim(release_id, artifact, config, max_age_s=61)
+        self.assertIsInstance(invalid, self.api.Refusal)
+        self.assertEqual(invalid.reason, 'deadline_exceeded')
+
     def test_release_final_commit_uncertainty_holds_fresh_open(self):
         store = self.open()
         assert not isinstance(store, self.api.Refusal)

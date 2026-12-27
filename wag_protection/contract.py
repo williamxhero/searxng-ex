@@ -185,6 +185,18 @@ class ProductionRecoveryProof(_EphemeralMaintenance):
 
 
 @dataclass(frozen=True, slots=True)
+class ReleaseClaimInspection:
+    """Redacted read-only view of one durable release claim."""
+
+    release_id: str
+    state: str
+    ingress_used: bool
+    evidence_state: str
+    boot_matches: bool
+    age_s: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class RecoveryResult:
     recovery_id: int
     decision: str
