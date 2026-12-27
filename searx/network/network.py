@@ -129,7 +129,6 @@ class Network:
         verify: bool = True,
         enable_http2: bool = False,
         max_connections: int = None,  # pyright: ignore[reportArgumentType]
-        enable_http3: bool = False,
         max_keepalive_connections: int = None,  # pyright: ignore[reportArgumentType]
         keepalive_expiry: float = None,  # pyright: ignore[reportArgumentType]
         proxies: str | dict[str, str] | None = None,
@@ -140,6 +139,8 @@ class Network:
         max_redirects: int = 30,
         logger_name: str = None,  # pyright: ignore[reportArgumentType]
         protected: bool = False,
+        *,
+        enable_http3: bool = False,
     ):
 
         self.protected = protected
@@ -315,7 +316,7 @@ class Network:
                 pass
         self._guarded_ssl_context = context
 
-    async def _create_client(self, verify, max_redirects, impersonate, curl_options, enable_http3):
+    def _check_client_options(self, verify, impersonate, curl_options, enable_http3):
         if self.protected and self.using_tor_proxy:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
 
@@ -336,6 +337,10 @@ class Network:
                 raise ProtectionError('route_unsupported')
             if self._guarded_ssl_context is not None and verify is not None and verify != self.verify:
                 raise ProtectionError('route_unsupported')
+
+    async def _create_client(self, verify, max_redirects, impersonate, curl_options, enable_http3):
+        self._check_client_options(verify, impersonate, curl_options, enable_http3)
+        if self.protected:
             verify = self._guarded_ssl_context or (self.verify if verify is None else verify)
         else:
             verify = self.verify if verify is None else verify

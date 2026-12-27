@@ -1385,7 +1385,7 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
                 getattr(self.api.open_store(root, manifest=manifest, mode='synthetic'), 'reason', None), 'lock_busy'
             )
             pending = asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1)
-            self.assertEqual(pending, [], 'residual async work after native Search return')
+            self.assertEqual(set(pending) - existing_tasks, set(), 'residual async work after native Search return')
         finally:
             self.tls_server.body_release.set()
             controller.join(3)

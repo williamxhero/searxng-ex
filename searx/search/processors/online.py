@@ -7,8 +7,9 @@ import typing as t
 
 from timeit import default_timer
 import asyncio
-import httpx
 import ssl
+
+import httpx
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
 import searx.network
