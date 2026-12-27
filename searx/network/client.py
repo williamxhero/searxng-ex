@@ -318,8 +318,6 @@ def new_curl_client(
     return CurlAsyncClient(**kwargs)
 
 
-
-
 def get_loop() -> asyncio.AbstractEventLoop:
     return LOOP
 

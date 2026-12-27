@@ -24,7 +24,6 @@ from unittest.mock import patch
 
 from tests.unit.test_wag_protection import fixture_manifest, registry, WORKSPACE
 
-
 QUARK_RESULT = (
     '<script type="application/json" id="s-data-fixture" data-used-by="hydrate">'
     + json.dumps(

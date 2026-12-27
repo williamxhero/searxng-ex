@@ -27,11 +27,14 @@ from curl_cffi.requests.exceptions import (
 from searx import logger, sxng_debug
 from searx.extended_types import SXNG_Response
 from .client import (
-    new_client, new_curl_client, get_loop,
-    DEFAULT_IMPERSONATE, NO_IMPERSONATE, CurlAsyncClient,
+    new_client,
+    new_curl_client,
+    get_loop,
+    DEFAULT_IMPERSONATE,
+    NO_IMPERSONATE,
+    CurlAsyncClient,
 )
 from .raise_for_httperror import raise_for_httperror
-
 
 logger = logger.getChild('network')
 DEFAULT_NAME = '__DEFAULT__'
@@ -275,7 +278,9 @@ class Network:
         with self._lifecycle.lease():
             return await self._get_client(verify, max_redirects, impersonate, curl_options, enable_http3)
 
-    async def _get_client(self, verify=None, max_redirects=None, impersonate=None, curl_options=None, enable_http3=None):
+    async def _get_client(
+        self, verify=None, max_redirects=None, impersonate=None, curl_options=None, enable_http3=None
+    ):
         # Internal retries belong to the already-admitted operation, not a new lease.
         async with self._lifecycle.client_lock:
             return await self._create_client(verify, max_redirects, impersonate, curl_options, enable_http3)
@@ -298,6 +303,7 @@ class Network:
 
     async def _preflight_guarded_mounts(self):
         from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
         context = httpx.create_ssl_context(verify=self.verify, trust_env=False)
         routes = dict(self.iter_proxies())
         if any(not urls for urls in routes.values()):
@@ -312,15 +318,19 @@ class Network:
     async def _create_client(self, verify, max_redirects, impersonate, curl_options, enable_http3):
         if self.protected and self.using_tor_proxy:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
             raise ProtectionError('route_unsupported')
         from searx import settings  # pylint: disable=import-outside-toplevel
+
         if settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False and not self.protected:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
+
             raise ProtectionError('capability_refused')
 
         if self.protected:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
             from .protected import _dispatch  # pylint: disable=import-outside-toplevel
+
             _dispatch()
             if curl_options or enable_http3 is True or impersonate not in (None, DEFAULT_IMPERSONATE, NO_IMPERSONATE):
                 raise ProtectionError('route_unsupported')
@@ -346,8 +356,16 @@ class Network:
                 client = self._new_client(verify, max_redirects, dict(proxies), local_address)
             else:
                 client = new_curl_client(
-                    self.enable_http, verify, self.enable_http2, enable_http3, self.max_connections,
-                    dict(proxies), local_address, max_redirects, impersonate=impersonate, curl_options=curl_options,
+                    self.enable_http,
+                    verify,
+                    self.enable_http2,
+                    enable_http3,
+                    self.max_connections,
+                    dict(proxies),
+                    local_address,
+                    max_redirects,
+                    impersonate=impersonate,
+                    curl_options=curl_options,
                 )
             try:
                 if self.using_tor_proxy and not await self.check_tor_proxy(client, proxies):

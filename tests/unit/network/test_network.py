@@ -483,9 +483,7 @@ class TestNetwork(SearxTestCase):
                             self.assertIs(await network.get_client(), client)
                             self.assertFalse(client.is_closed)
                         else:
-                            with self.assertRaisesRegex(
-                                ProxyError, 'Network configuration problem: not using Tor'
-                            ):
+                            with self.assertRaisesRegex(ProxyError, 'Network configuration problem: not using Tor'):
                                 await network.get_client()
                             self.assertTrue(client.is_closed)
                         create_client.assert_called_once()

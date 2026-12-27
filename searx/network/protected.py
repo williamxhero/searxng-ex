@@ -21,7 +21,6 @@ from wag_protection import ProtectionError, Refusal, open_store, validate_settin
 from wag_protection.contract import canonical_path, json_digest, load_json, validate_manifest
 from wag_protection.ledger import CURRENT_DISPATCH, _commit
 
-
 ENGINE_CONFIG_FIELDS = frozenset(
     (
         'name',
@@ -496,6 +495,7 @@ class GuardedResponse(httpx.Response):
 
     def html(self):
         from lxml import html  # pylint: disable=import-outside-toplevel
+
         return html.fromstring(self.text)
 
     @property
