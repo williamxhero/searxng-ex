@@ -87,10 +87,18 @@ def _proxy_endpoint(address):
     return {'scheme': url.scheme, 'host': url.host, 'port': url.port}
 
 
+def _engine_route_digest(engine):
+    # An explicitly direct domestic route must be independently pinned in the
+    # reviewed engine profile. Absence still means inherit the default network.
+    if (engine.get('name'), engine.get('engine')) == ('chinaso news', 'chinaso') and engine['proxies'] == {}:
+        return json_digest({})
+    return engine_proxy_digest(engine['proxies'])
+
+
 def _engine_projection(engine):
     fields = {key: engine[key] for key in sorted(ENGINE_CONFIG_FIELDS) if key in engine}
     if 'proxies' in engine:
-        fields['proxy_digest'] = engine_proxy_digest(engine['proxies'])
+        fields['proxy_digest'] = _engine_route_digest(engine)
     return fields
 
 
@@ -216,7 +224,7 @@ def validate_engine_settings(engine_data):
     if approved is None or approved['module'] != engine_data.get('engine') or approved['profile']['live_hold']:
         raise ProtectionError('capability_refused')
     try:
-        proxy_digest = engine_proxy_digest(engine_data['proxies']) if 'proxies' in engine_data else None
+        proxy_digest = _engine_route_digest(engine_data) if 'proxies' in engine_data else None
     except ValueError as exc:
         raise ProtectionError('route_unsupported') from exc
     if (

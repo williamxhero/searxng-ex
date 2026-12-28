@@ -11,6 +11,14 @@ REVIEWED = frozenset(
 )
 
 
+CHINASO_ROUTE = (
+    ("05943269d830f6e3e23376dc79ecec58c884886aedbf75a2a69f2dba06935637",
+     "a3c74f673a20630d1ab7ea1f62ff82d22fc20eef8f9259620fdb3d2ddf1f0cc1"),
+    ("f3417f53ba154b0061afe75566f3204e1110509a19f6e33cc7efd3b6c77f5a5c",
+     "590ff80598f65ed58165e8388e4b3f155d52f87031dc5fd65a5d77e2314aa8bb"),
+)
+
+
 def _registry(doc, pin):
     if json_digest(doc) != pin or json_digest({k: doc[k] for k in ARTIFACT_FIELDS}) != doc["artifact_digest"]:
         raise ProtectionError("provenance_error")
@@ -28,14 +36,15 @@ def _registry(doc, pin):
 def compare_sources(old, new, *, prior_digest, replacement_digest):
     """Compare a directional pair using independently reviewed canonical manifest pins."""
     try:
-        if {old["registry_digest"], new["registry_digest"]} != REVIEWED:
+        pair = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (old, new))
+        route = pair in (CHINASO_ROUTE, CHINASO_ROUTE[::-1])
+        if not route and {old["registry_digest"], new["registry_digest"]} != REVIEWED:
             raise ProtectionError("provenance_error")
         for key in (
             "schema",
             "mode",
             "root",
             "contract",
-            "config_digest",
             "shared_gid",
             "allowed_uids",
             "python_digest",
@@ -43,8 +52,22 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
         ):
             if canonical_json(old[key]) != canonical_json(new[key]):
                 raise ProtectionError("provenance_error")
+        if not route and old["config_digest"] != new["config_digest"]:
+            raise ProtectionError("provenance_error")
         changes = []
         for left, right in zip(_registry(old, prior_digest), _registry(new, replacement_digest), strict=True):
+            if route:
+                if left["engine"] == "chinaso news":
+                    before, after = (left, right) if pair == CHINASO_ROUTE else (right, left)
+                    if ("proxy_digest" in before["profile"] or before["domestic"] is not True
+                            or before["module"] != "chinaso" or before["profile"]["live_hold"] is not False
+                            or canonical_json(dict(before, profile=dict(before["profile"], proxy_digest=json_digest({}))))
+                            != canonical_json(after)):
+                        raise ProtectionError("provenance_error")
+                    changes.append((left["engine"], left["source_digest"], right["source_digest"]))
+                elif canonical_json(left) != canonical_json(right):
+                    raise ProtectionError("provenance_error")
+                continue
             if canonical_json(dict(left, source_digest=right["source_digest"])) != canonical_json(right):
                 raise ProtectionError("provenance_error")
             if left["source_digest"] != right["source_digest"]:
@@ -77,6 +100,18 @@ def _record_revision(db, old, new, *, prior_digest, replacement_digest, authoriz
     db.execute("SAVEPOINT source_revision")
     try:
         for engine, before, after in changes:
+            # Only the reviewed route profile changes. Keep source and holds intact.
+            if before == after:
+                profiles = [
+                    canonical_json(next(row["profile"] for row in doc["registry"] if row["engine"] == engine))
+                    for doc in (old, new)
+                ]
+                if db.execute(
+                    "UPDATE engine_identities SET profile_json=? WHERE engine=? AND source_digest=? AND profile_json=?",
+                    (profiles[1], engine, before, profiles[0]),
+                ).rowcount != 1:
+                    raise ProtectionError("provenance_error")
+                continue
             if (
                 db.execute(
                     "UPDATE engine_identities SET source_digest=? WHERE engine=? AND source_digest=?",

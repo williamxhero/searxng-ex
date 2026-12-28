@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Check source review before maintenance."""
 
+import copy
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -46,6 +47,20 @@ def refresh(doc):
     return doc
 
 
+def route_pair():
+    old = sample("1")
+    old["registry"][0].update(
+        engine="chinaso news", module="chinaso", domestic=True, aliases=["chinaso news"], profile={"live_hold": False}
+    )
+    old["files"]["searx/engines/chinaso.py"] = old["files"].pop("searx/engines/bing.py")
+    refresh(old)
+    new = copy.deepcopy(old)
+    new["config_digest"] = "e" * 64
+    new["registry"][0]["profile"]["proxy_digest"] = json_digest({})
+    refresh(new)
+    return old, new
+
+
 class SourceRevisionTest(unittest.TestCase):
     """Exercise review, source binding and policy invariance."""
 
@@ -63,6 +78,28 @@ class SourceRevisionTest(unittest.TestCase):
                 prior_digest=json_digest(new if reverse else old),
                 replacement_digest=json_digest(old if reverse else new),
             )
+
+    def test_only_reviewed_route_pair_preserves_sources_and_holds(self):
+        old, new = route_pair()
+
+        def pins():
+            return tuple((doc["registry_digest"], doc["config_digest"]) for doc in (old, new))
+
+        def verify(a, b):
+            return compare_sources(a, b, prior_digest=json_digest(a), replacement_digest=json_digest(b))
+
+        with patch.object(source_revision, "CHINASO_ROUTE", pins()):
+            for a, b in ((old, new), (new, old)):
+                self.assertEqual(verify(a, b), (("chinaso news", "1" * 64, "1" * 64),))
+            with self.assertRaises(ProtectionError):
+                verify(old, dict(new, config_digest=old["config_digest"]))
+        for row, key, value in ((1, "live_hold", False), (0, "proxy_digest", "b" * 64), (0, "live_hold", True)):
+            original = copy.deepcopy(new)
+            new["registry"][row]["profile"][key] = value
+            refresh(new)
+            with patch.object(source_revision, "CHINASO_ROUTE", pins()), self.assertRaises(ProtectionError):
+                verify(old, new)
+            new = original
 
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
@@ -104,12 +141,14 @@ class RevisionTransactionTest(unittest.TestCase):
     """Check reversal and failure within an outer transaction."""
 
     def setUp(self):
+        self.seed(sample("1"), sample("2"))
 
+    def seed(self, old, new):
         self.database = sqlite3.connect(":memory:")
         self.addCleanup(self.database.close)
         self.database.row_factory = sqlite3.Row
         self.database.executescript(ledger.SCHEMA)
-        self.old, self.new = sample("1"), sample("2")
+        self.old, self.new = old, new
         ledger._insert_registry(self.database, self.old["registry"])
         self.database.execute(
             "INSERT INTO contract_meta VALUES (1,2,?,10,11,'fixture')", (self.old["registry_digest"],)
@@ -131,6 +170,20 @@ class RevisionTransactionTest(unittest.TestCase):
                 authorization=label,
                 clock={'wall': 10, 'mono': 11, 'boot': 'fixture'},
             )
+
+    def test_direct_profile_transaction_round_trip(self):
+        self.seed(*route_pair())
+        pins = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (self.old, self.new))
+        with patch.object(source_revision, "CHINASO_ROUTE", pins):
+            for before, after, label in ((self.old, self.new, "direct"), (self.new, self.old, "rollback")):
+                self.apply_pair(before, after, label)
+                row = self.database.execute(
+                    "SELECT source_digest, profile_json FROM engine_identities WHERE engine='chinaso news'"
+                ).fetchone()
+                self.assertEqual(row[0], "1" * 64)
+                self.assertEqual(row[1], source_revision.canonical_json(after["registry"][0]["profile"]))
+                self.assertEqual(tuple(self.database.execute("SELECT * FROM pauses").fetchone()), ("quark", 3, 999))
+                self.assertEqual(self.database.execute("SELECT reason FROM poison").fetchone()[0], "clock_error")
 
     def test_reverse_and_replay(self):
         self.assertEqual(self.apply_pair(self.old, self.new, "forward"), 1)

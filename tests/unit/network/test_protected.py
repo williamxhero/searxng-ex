@@ -714,6 +714,34 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             with self.subTest(route_type=type(invalid).__name__), self.assertRaises(ValueError):
                 engine_proxy_digest(invalid)
 
+    def test_reviewed_direct_route_requires_chinaso_profile(self):
+        from searx.network import protected
+        from wag_protection import ProtectionError
+        from wag_protection.contract import json_digest
+
+        inherited = {'name': 'chinaso news', 'engine': 'chinaso', 'disabled': False}
+        direct = dict(inherited, proxies={})
+        self.assertNotEqual(
+            protected.resolved_config_digest([inherited], {}), protected.resolved_config_digest([direct], {})
+        )
+        profile = {'live_hold': False, 'settings': {'disabled': False}}
+        entry = {'engine': 'chinaso news', 'module': 'chinaso', 'profile': profile}
+        store = SimpleNamespace(manifest={'registry': [entry]})
+        with patch.object(protected, 'get_store', return_value=store):
+            with self.assertRaises(ProtectionError):
+                protected.validate_engine_settings(direct)
+            profile['proxy_digest'] = json_digest({})
+            self.assertIs(protected.validate_engine_settings(direct), entry)
+            for other in (inherited, dict(direct, proxies=None), dict(direct, network='default')):
+                with self.assertRaises(ProtectionError):
+                    protected.validate_engine_settings(other)
+            profile['live_hold'] = True
+            with self.assertRaises(ProtectionError):
+                protected.validate_engine_settings(direct)
+        with self.assertRaises(ValueError):
+            protected.resolved_config_digest([dict(direct, name='bing', engine='bing')], {})
+        self.assertEqual(self.client_sockets, [])
+
     def test_engine_proxy_profile_binding(self):
         from searx.network import protected
         from wag_protection import ProtectionError
