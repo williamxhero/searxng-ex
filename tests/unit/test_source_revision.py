@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Check source review before maintenance."""
 
+import sqlite3
 import unittest
 from unittest.mock import patch
 
+# Contract tests exercise the private transaction boundary.
+# pylint: disable=protected-access
+from wag_protection import ledger, source_revision
 from wag_protection.contract import ARTIFACT_FIELDS, ProtectionError, json_digest
 from wag_protection.source_revision import compare_sources
 from tests.unit.test_registry_amendment import registry
@@ -13,22 +17,22 @@ def sample(digit):
     rows = registry()
     for row in rows:
         row["source_digest"] = digit * 64
-    doc = dict(
-        schema="wag.protection-artifact.v2",
-        contract="wag.outbound.v2",
-        mode="synthetic",
-        root="/tmp/fixture",
-        config_digest="a" * 64,
-        shared_gid=988,
-        allowed_uids=[0, 999],
-        python_digest="b" * 64,
-        python_executable="/usr/bin/python3.12",
-        fork_commit=digit * 40,
-        files={"searx/engines/" + row["module"] + ".py": digit * 64 for row in rows},
-        distributions={},
-        wheels={},
-        registry=rows,
-    )
+    doc = {
+        'schema': 'wag.protection-artifact.v2',
+        'contract': 'wag.outbound.v2',
+        'mode': 'synthetic',
+        'root': '/tmp/fixture',
+        'config_digest': 'a' * 64,
+        'shared_gid': 988,
+        'allowed_uids': [0, 999],
+        'python_digest': 'b' * 64,
+        'python_executable': '/usr/bin/python3.12',
+        'fork_commit': digit * 40,
+        'files': {'searx/engines/' + row['module'] + '.py': digit * 64 for row in rows},
+        'distributions': {},
+        'wheels': {},
+        'registry': rows,
+    }
     return refresh(doc)
 
 
@@ -96,33 +100,32 @@ class RevisionTransactionTest(unittest.TestCase):
     """Check reversal and failure within an outer transaction."""
 
     def setUp(self):
-        import sqlite3
-        from wag_protection import ledger
 
-        self.db = sqlite3.connect(":memory:")
-        self.addCleanup(self.db.close)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript(ledger.SCHEMA)
+        self.database = sqlite3.connect(":memory:")
+        self.addCleanup(self.database.close)
+        self.database.row_factory = sqlite3.Row
+        self.database.executescript(ledger.SCHEMA)
         self.old, self.new = sample("1"), sample("2")
-        ledger._insert_registry(self.db, self.old["registry"])
-        self.db.execute("INSERT INTO contract_meta VALUES (1,2,?,10,11,'fixture')", (self.old["registry_digest"],))
-        self.db.execute("INSERT INTO pauses VALUES ('quark',3,999)")
-        self.db.execute("INSERT INTO poison VALUES ('clock_error')")
-        self.db.commit()
-        self.db.execute("BEGIN IMMEDIATE")
+        ledger._insert_registry(self.database, self.old["registry"])
+        self.database.execute(
+            "INSERT INTO contract_meta VALUES (1,2,?,10,11,'fixture')", (self.old["registry_digest"],)
+        )
+        self.database.execute("INSERT INTO pauses VALUES ('quark',3,999)")
+        self.database.execute("INSERT INTO poison VALUES ('clock_error')")
+        self.database.commit()
+        self.database.execute("BEGIN IMMEDIATE")
 
     def apply_pair(self, old, new, label):
-        from wag_protection import source_revision
 
         with patch.object(source_revision, "REVIEWED", frozenset((old["registry_digest"], new["registry_digest"]))):
             return source_revision._record_revision(
-                self.db,
+                self.database,
                 old,
                 new,
                 prior_digest=json_digest(old),
                 replacement_digest=json_digest(new),
                 authorization=label,
-                clock=dict(wall=10, mono=11, boot="fixture"),
+                clock={'wall': 10, 'mono': 11, 'boot': 'fixture'},
             )
 
     def test_reverse_and_replay(self):
@@ -130,40 +133,40 @@ class RevisionTransactionTest(unittest.TestCase):
         with self.assertRaises(ProtectionError):
             self.apply_pair(self.new, self.old, "forward")
         self.assertEqual(self.apply_pair(self.new, self.old, "reverse"), 2)
-        self.assertTrue(self.db.in_transaction)
+        self.assertTrue(self.database.in_transaction)
         self.assertEqual(
-            self.db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0], self.old["registry_digest"]
+            self.database.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
+            self.old["registry_digest"],
         )
         self.assertEqual(
-            [row[0] for row in self.db.execute("SELECT source_digest FROM engine_identities")], ["1" * 64] * 2
+            [row[0] for row in self.database.execute("SELECT source_digest FROM engine_identities")], ["1" * 64] * 2
         )
         self.assertEqual(
-            [row[0] for row in self.db.execute("SELECT engines_json FROM registry_amendments")], ["[]", "[]"]
+            [row[0] for row in self.database.execute("SELECT engines_json FROM registry_amendments")], ["[]", "[]"]
         )
-        self.assertEqual(tuple(self.db.execute("SELECT * FROM pauses").fetchone()), ("quark", 3, 999))
-        self.assertEqual(self.db.execute("SELECT reason FROM poison").fetchone()[0], "clock_error")
+        self.assertEqual(tuple(self.database.execute("SELECT * FROM pauses").fetchone()), ("quark", 3, 999))
+        self.assertEqual(self.database.execute("SELECT reason FROM poison").fetchone()[0], "clock_error")
 
-    def test_failure_before_audit_preserves_outer_transaction(self):
-        import sqlite3
+    def test_audit_failure_rollback(self):
 
-        self.db.execute(
+        self.database.execute(
             "CREATE TEMP TRIGGER interrupt BEFORE INSERT ON registry_amendments "
             "BEGIN SELECT RAISE(ABORT,'interrupted'); END"
         )
-        before = list(self.db.iterdump())
+        before = list(self.database.iterdump())
         with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
             self.apply_pair(self.old, self.new, "forward")
-        self.assertTrue(self.db.in_transaction)
-        self.assertEqual(list(self.db.iterdump()), before)
+        self.assertTrue(self.database.in_transaction)
+        self.assertEqual(list(self.database.iterdump()), before)
 
-    def test_rejects_changed_last_source_without_partial_write(self):
-        self.db.execute("UPDATE engine_identities SET source_digest=? WHERE engine='quark'", ("f" * 64,))
-        before = list(self.db.iterdump())
+    def test_last_source_rollback(self):
+        self.database.execute("UPDATE engine_identities SET source_digest=? WHERE engine='quark'", ("f" * 64,))
+        before = list(self.database.iterdump())
         with self.assertRaises(ProtectionError):
             self.apply_pair(self.old, self.new, "forward")
-        self.assertEqual(list(self.db.iterdump()), before)
+        self.assertEqual(list(self.database.iterdump()), before)
 
-    def test_requires_outer_transaction(self):
-        self.db.rollback()
+    def test_needs_outer_transaction(self):
+        self.database.rollback()
         with self.assertRaises(ProtectionError):
             self.apply_pair(self.old, self.new, "forward")
