@@ -327,6 +327,7 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         self.reader = reader
         self.writer = writer
         self.root = root
+        self._handshake_socket = None
 
     def context(self):
         context = _dispatch()
@@ -362,6 +363,13 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         # wait for a peer beyond the shared deadline; abort closes the socket
         # locally, and wait_closed still proves connection_lost before Task done.
         self.writer.transport.abort()
+        if self._handshake_socket is not None:
+            # A failed start_tls may detach StreamReaderProtocol before it
+            # receives connection_lost. Its close waiter can then stay pending
+            # forever. Only accept a confirmed local close of this exact socket.
+            await asyncio.sleep(0)
+            if self._handshake_socket.fileno() == -1:
+                return
         await self.writer.wait_closed()
 
     async def start_tls(
@@ -370,9 +378,11 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         self.context()
         try:
             async with asyncio.timeout(_remaining(timeout)):
+                self._handshake_socket = self.writer.get_extra_info('socket')
                 await self.writer.start_tls(
                     ssl_context, server_hostname=server_hostname, ssl_handshake_timeout=_remaining(timeout)
                 )
+            self._handshake_socket = None
             return self
         except TimeoutError:
             await self.aclose()

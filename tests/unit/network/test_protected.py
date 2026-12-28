@@ -957,6 +957,27 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
                     self.assertEqual((root / 'ledger.sqlite').read_bytes(), before)
                     self.assertEqual((self.server.headers, self.tls_server.headers), (0, 0))
 
+    def test_stalled_tls_handshake_closes_socket_and_preserves_timeout(self):
+        import httpcore
+        from searx.network import protected
+
+        async def exercise():
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                listener.listen()
+                reader, writer = await asyncio.open_connection(*listener.getsockname())
+                sock = writer.get_extra_info('socket')
+                stream = protected.GuardedStream(reader, writer, self.root)
+                context = SimpleNamespace(store=self.store, deadline=asyncio.get_running_loop().time() + 5)
+                with patch.object(protected, '_dispatch', return_value=context):
+                    async with asyncio.timeout(2):
+                        with self.assertRaises(httpcore.ConnectTimeout):
+                            await stream.start_tls(ssl.create_default_context(), 'localhost', timeout=0.1)
+                        self.assertEqual(sock.fileno(), -1)
+                        await stream.aclose()
+
+        asyncio.run(exercise())
+
     def test_transport_rejects_incompatible_dependency_versions_before_connect(self):
         import httpcore
         import httpx
