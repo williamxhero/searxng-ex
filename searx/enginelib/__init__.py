@@ -161,7 +161,7 @@ class EngineCache:
 
     def __init__(self, engine_name: str, expire: int | None = None):
         self.expire: int = expire or ENGINES_CACHE.cfg.MAXHOLD_TIME
-        _valid = "-_." + string.ascii_letters + string.digits
+        _valid = "_" + string.ascii_letters + string.digits
         # engine_name is a table and SQL table names must start with a letter
         self.table_name: str = "eng_" + "".join([c if c in _valid else "_" for c in engine_name])
 
@@ -305,7 +305,7 @@ class Engine(abc.ABC):  # pylint: disable=too-few-public-methods
 
     region: str = ""
     """For an engine, when there is ``region: ...`` in the YAML settings the engine
-    does support only this one region::
+    does support only this one region:
 
     .. code:: yaml
 
@@ -316,6 +316,9 @@ class Engine(abc.ABC):  # pylint: disable=too-few-public-methods
 
     enable_http: bool
     """Enable HTTP (by default only HTTPS is enabled)."""
+
+    enable_http3: bool = False
+    """Enables the use of HTTP/3 if available"""
 
     shortcut: str
     """Code used to execute bang requests (``!foo``)"""

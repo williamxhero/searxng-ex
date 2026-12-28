@@ -2,8 +2,6 @@
 """Seznam"""
 
 from urllib.parse import urlencode
-from lxml import html
-from searx.network import get
 from searx.exceptions import SearxEngineAccessDeniedException
 from searx.utils import (
     extract_text,
@@ -27,20 +25,8 @@ base_url = 'https://search.seznam.cz/'
 
 
 def request(query, params):
-    response_index = get(base_url, headers=params['headers'], raise_for_httperror=True, timeout=3)
-    dom = html.fromstring(response_index.text)
-
-    url_params = {
-        'q': query,
-        'oq': query,
-    }
-    for e in eval_xpath_list(dom, '//input[@type="hidden"]'):
-        name = e.get('name')
-        value = e.get('value')
-        url_params[name] = value
-
-    params['url'] = base_url + '?' + urlencode(url_params)
-    params['cookies'] = response_index.cookies
+    params['url'] = base_url + '?' + urlencode({'q': query, 'oq': query})
+    params['allow_redirects'] = True
     return params
 
 
@@ -50,7 +36,7 @@ def response(resp):
 
     results = []
 
-    dom = html.fromstring(resp.content.decode())
+    dom = resp.html()
     for result_element in eval_xpath_list(
         dom, '//div[@id="searchpage-root"]//div[@class="Layout--left"]/div[@class="f2c528"]'
     ):

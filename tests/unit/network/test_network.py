@@ -8,11 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
+from curl_cffi.requests.exceptions import ProxyError, RequestException
 from mock import patch
 
 from searx import settings
 from searx.network.network import Network, NETWORKS
-from searx.network.client import get_loop, get_transport
+from searx.network.client import CurlAsyncClient, get_loop, get_transport
 from searx.network.network import get_network, initialize
 from tests import SearxTestCase
 
@@ -30,9 +31,9 @@ class TestNetworkLifecycle(SearxTestCase):
             return httpx.Response(200)
 
         network = Network(enable_http=True)
-        with patch.object(httpx.AsyncClient, 'request', new=request):
+        with patch.object(CurlAsyncClient, 'request', new=request):
             request_task = asyncio.create_task(network.request('GET', 'https://example.com/'))
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 3)
             client = next(iter(network._clients.values()))
             close_task = asyncio.create_task(network.aclose())
             await asyncio.sleep(0)
@@ -54,7 +55,7 @@ class TestNetworkLifecycle(SearxTestCase):
         network = Network()
         close_task = None
         try:
-            with patch.object(httpx.AsyncClient, 'stream', new=stream):
+            with patch.object(CurlAsyncClient, 'stream', new=stream):
                 async with await network.stream('GET', 'https://example.com/') as response:
                     close_task = asyncio.create_task(network.aclose())
                     await asyncio.wait({close_task}, timeout=0.05)
@@ -68,7 +69,7 @@ class TestNetworkLifecycle(SearxTestCase):
     async def test_failed_close_refuses_reuse_of_uncertain_clients(self):
         network = Network()
         client = await network.get_client()
-        with patch.object(httpx.AsyncClient, 'aclose', side_effect=RuntimeError('synthetic close fault')):
+        with patch.object(CurlAsyncClient, 'aclose', side_effect=RuntimeError('synthetic close fault')):
             with self.assertRaises(RuntimeError):
                 await network.aclose()
         try:
@@ -87,9 +88,9 @@ class TestNetworkLifecycle(SearxTestCase):
             await release.wait()
             return httpx.Response(200, text='complete')
 
-        with patch.object(httpx.AsyncClient, 'request', new=request):
+        with patch.object(CurlAsyncClient, 'request', new=request):
             request_task = asyncio.create_task(second.request('GET', 'https://example.com/'))
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 3)
             close_task = asyncio.create_task(Network.aclose_all([first, second]))
             try:
                 await asyncio.wait({close_task}, timeout=0.05)
@@ -108,13 +109,13 @@ class TestNetworkLifecycle(SearxTestCase):
             await release.wait()
             return httpx.Response(200, json={'IsTor': True})
 
-        network = Network(using_tor_proxy=True)
+        network = Network(using_tor_proxy=True, proxies='socks5h://localhost:1337')
         with (
             patch.dict(Network._TOR_CHECK_RESULT, {}, clear=True),
-            patch.object(httpx.AsyncClient, 'get', new=tor_response),
+            patch.object(CurlAsyncClient, 'get', new=tor_response),
         ):
             create_task = asyncio.create_task(network.get_client())
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 3)
             close_task = asyncio.create_task(network.aclose())
             try:
                 await asyncio.wait({close_task}, timeout=0.05)
@@ -130,21 +131,21 @@ class TestNetworkLifecycle(SearxTestCase):
 
     async def test_cancelled_client_validation_closes_unpublished_client(self):
         started = asyncio.Event()
-        client = httpx.AsyncClient()
+        client = CurlAsyncClient()
 
         async def tor_response(*args, **kwargs):  # pylint: disable=unused-argument
             started.set()
             await asyncio.Event().wait()
 
-        network = Network(using_tor_proxy=True)
+        network = Network(using_tor_proxy=True, proxies='socks5h://localhost:1337')
         try:
             with (
                 patch.dict(Network._TOR_CHECK_RESULT, {}, clear=True),
-                patch('searx.network.network.new_client', return_value=client),
-                patch.object(httpx.AsyncClient, 'get', new=tor_response),
+                patch('searx.network.network.new_curl_client', return_value=client),
+                patch.object(CurlAsyncClient, 'get', new=tor_response),
             ):
                 create_task = asyncio.create_task(network.get_client())
-                await started.wait()
+                await asyncio.wait_for(started.wait(), 3)
                 create_task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await create_task
@@ -156,7 +157,7 @@ class TestNetworkLifecycle(SearxTestCase):
     async def test_partial_group_close_failure_quarantines_every_old_network(self):
         first, second = Network(), Network()
         clients = [await first.get_client(), await second.get_client()]
-        original_close = httpx.AsyncClient.aclose
+        original_close = CurlAsyncClient.aclose
 
         async def close(client):
             if client is clients[1]:
@@ -164,7 +165,7 @@ class TestNetworkLifecycle(SearxTestCase):
             await original_close(client)
 
         try:
-            with patch.object(httpx.AsyncClient, 'aclose', new=close):
+            with patch.object(CurlAsyncClient, 'aclose', new=close):
                 with self.assertRaises(httpx.CloseError):
                     await Network.aclose_all([first, second])
             self.assertTrue(clients[0].is_closed)
@@ -184,9 +185,9 @@ class TestNetworkLifecycle(SearxTestCase):
             await release.wait()
             return httpx.Response(200, text='complete')
 
-        with patch.object(httpx.AsyncClient, 'request', new=request):
+        with patch.object(CurlAsyncClient, 'request', new=request):
             request_task = asyncio.create_task(network.request('GET', 'https://example.com/'))
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 3)
             close_task = asyncio.create_task(network.aclose())
             await asyncio.sleep(0)
             close_task.cancel()
@@ -210,13 +211,13 @@ class TestNetworkLifecycle(SearxTestCase):
             await release.wait()
             return httpx.Response(200, json={'IsTor': True})
 
-        network = Network(using_tor_proxy=True)
+        network = Network(using_tor_proxy=True, proxies='socks5h://localhost:1337')
         with (
             patch.dict(Network._TOR_CHECK_RESULT, {}, clear=True),
-            patch.object(httpx.AsyncClient, 'get', new=tor_response),
+            patch.object(CurlAsyncClient, 'get', new=tor_response),
         ):
             first = asyncio.create_task(network.get_client())
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 3)
             second = asyncio.create_task(network.get_client())
             await asyncio.sleep(0)
             release.set()
@@ -238,8 +239,8 @@ class TestNetworkLifecycle(SearxTestCase):
         close_task = None
         try:
             with (
-                patch.object(httpx.AsyncClient, 'stream', new=stream),
-                patch.object(httpx.AsyncClient, 'request', return_value=httpx.Response(200)) as send,
+                patch.object(CurlAsyncClient, 'stream', new=stream),
+                patch.object(CurlAsyncClient, 'request', return_value=httpx.Response(200)) as send,
             ):
                 async with await network.stream('GET', 'https://example.com/'):
                     close_task = asyncio.create_task(network.aclose())
@@ -258,7 +259,7 @@ class TestNetworkLifecycle(SearxTestCase):
 
         for group in (False, True):
             network = Network()
-            with self.subTest(group=group), patch.object(httpx.AsyncClient, 'stream', new=stream):
+            with self.subTest(group=group), patch.object(CurlAsyncClient, 'stream', new=stream):
                 async with await network.stream('GET', 'https://example.com/'):
                     async with asyncio.timeout(0.05):
                         with self.assertRaisesRegex(RuntimeError, 'active operation'):
@@ -417,7 +418,7 @@ class TestNetwork(SearxTestCase):
         self.assertEqual(len(kwargs), 2)
 
         self.assertEqual(kwargs['timeout'], 2)
-        self.assertEqual(kwargs['follow_redirects'], True)
+        self.assertEqual(kwargs['allow_redirects'], True)
 
         self.assertTrue(kwargs_client['verify'])
         self.assertEqual(kwargs_client['max_redirects'], 5)
@@ -474,16 +475,14 @@ class TestNetwork(SearxTestCase):
 
                 # Exercise the real Tor check without opening any sockets.
                 async with httpx.AsyncClient(transport=httpx.MockTransport(tor_response), trust_env=False) as client:
-                    network = Network(using_tor_proxy=True, proxies='http://localhost:1337', protected=False)
-                    with patch('searx.network.network.new_client', return_value=client) as create_client:
+                    network = Network(using_tor_proxy=True, proxies='socks5h://localhost:1337', protected=False)
+                    with patch('searx.network.network.new_curl_client', return_value=client) as create_client:
                         if is_tor:
                             self.assertIs(await network.get_client(), client)
                             self.assertIs(await network.get_client(), client)
                             self.assertFalse(client.is_closed)
                         else:
-                            with self.assertRaisesRegex(
-                                httpx.ProxyError, 'Network configuration problem: not using Tor'
-                            ):
+                            with self.assertRaisesRegex(ProxyError, 'Network configuration problem: not using Tor'):
                                 await network.get_client()
                             self.assertTrue(client.is_closed)
                         create_client.assert_called_once()
@@ -497,7 +496,7 @@ class TestNetwork(SearxTestCase):
     async def test_request(self):
         a_text = 'Lorem Ipsum'
         response = httpx.Response(status_code=200, text=a_text)
-        with patch.object(httpx.AsyncClient, 'request', return_value=response):
+        with patch.object(CurlAsyncClient, 'request', return_value=response):
             network = Network(enable_http=True)
             response = await network.request('GET', 'https://example.com/')
             self.assertEqual(response.text, a_text)
@@ -525,28 +524,28 @@ class TestNetworkRequestRetries(SearxTestCase):
         return get_response
 
     async def test_retries_ok(self):
-        with patch.object(httpx.AsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
+        with patch.object(CurlAsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
             network = Network(enable_http=True, retries=1, retry_on_http_error=403)
             response = await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             self.assertEqual(response.text, TestNetworkRequestRetries.TEXT)
             await network.aclose()
 
     async def test_retries_fail_int(self):
-        with patch.object(httpx.AsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
+        with patch.object(CurlAsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
             network = Network(enable_http=True, retries=0, retry_on_http_error=403)
             response = await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             self.assertEqual(response.status_code, 403)
             await network.aclose()
 
     async def test_retries_fail_list(self):
-        with patch.object(httpx.AsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
+        with patch.object(CurlAsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
             network = Network(enable_http=True, retries=0, retry_on_http_error=[403, 429])
             response = await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             self.assertEqual(response.status_code, 403)
             await network.aclose()
 
     async def test_retries_fail_bool(self):
-        with patch.object(httpx.AsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
+        with patch.object(CurlAsyncClient, 'request', new=TestNetworkRequestRetries.get_response_404_then_200()):
             network = Network(enable_http=True, retries=0, retry_on_http_error=True)
             response = await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             self.assertEqual(response.status_code, 403)
@@ -559,10 +558,10 @@ class TestNetworkRequestRetries(SearxTestCase):
             nonlocal request_count
             request_count += 1
             if request_count < 3:
-                raise httpx.RequestError('fake exception', request=None)
+                raise RequestException('fake exception')
             return httpx.Response(status_code=200, text=TestNetworkRequestRetries.TEXT)
 
-        with patch.object(httpx.AsyncClient, 'request', new=get_response):
+        with patch.object(CurlAsyncClient, 'request', new=get_response):
             network = Network(enable_http=True, retries=2)
             response = await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             self.assertEqual(response.status_code, 200)
@@ -571,11 +570,11 @@ class TestNetworkRequestRetries(SearxTestCase):
 
     async def test_retries_exception(self):
         async def get_response(*args, **kwargs):
-            raise httpx.RequestError('fake exception', request=None)
+            raise RequestException('fake exception')
 
-        with patch.object(httpx.AsyncClient, 'request', new=get_response):
+        with patch.object(CurlAsyncClient, 'request', new=get_response):
             network = Network(enable_http=True, retries=0)
-            with self.assertRaises(httpx.RequestError):
+            with self.assertRaises(RequestException):
                 await network.request('GET', 'https://example.com/', raise_for_httperror=False)
             await network.aclose()
 
@@ -600,22 +599,22 @@ class TestNetworkStreamRetries(SearxTestCase):
             nonlocal first
             if first:
                 first = False
-                raise httpx.RequestError('fake exception', request=None)
+                raise RequestException('fake exception')
             return cls.response_context(httpx.Response(status_code=200, text=cls.TEXT))
 
         return stream
 
     async def test_retries_ok(self):
-        with patch.object(httpx.AsyncClient, 'stream', new=TestNetworkStreamRetries.get_response_exception_then_200()):
+        with patch.object(CurlAsyncClient, 'stream', new=TestNetworkStreamRetries.get_response_exception_then_200()):
             network = Network(enable_http=True, retries=1, retry_on_http_error=403)
             async with await network.stream('GET', 'https://example.com/') as response:
                 self.assertEqual(response.text, TestNetworkStreamRetries.TEXT)
             await network.aclose()
 
     async def test_retries_fail(self):
-        with patch.object(httpx.AsyncClient, 'stream', new=TestNetworkStreamRetries.get_response_exception_then_200()):
+        with patch.object(CurlAsyncClient, 'stream', new=TestNetworkStreamRetries.get_response_exception_then_200()):
             network = Network(enable_http=True, retries=0, retry_on_http_error=403)
-            with self.assertRaises(httpx.RequestError):
+            with self.assertRaises(RequestException):
                 async with await network.stream('GET', 'https://example.com/'):
                     self.fail('stream unexpectedly opened')
             await network.aclose()
@@ -630,7 +629,7 @@ class TestNetworkStreamRetries(SearxTestCase):
                 return self.response_context(httpx.Response(status_code=403, text=self.TEXT))
             return self.response_context(httpx.Response(status_code=200, text=self.TEXT))
 
-        with patch.object(httpx.AsyncClient, 'stream', new=stream):
+        with patch.object(CurlAsyncClient, 'stream', new=stream):
             network = Network(enable_http=True, retries=0, retry_on_http_error=403)
             async with await network.stream('GET', 'https://example.com/', raise_for_httperror=False) as response:
                 self.assertEqual(response.status_code, 403)

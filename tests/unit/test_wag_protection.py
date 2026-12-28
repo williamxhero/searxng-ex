@@ -21,7 +21,6 @@ import sys
 import tempfile
 import unittest
 
-
 WORKSPACE = Path(__file__).resolve().parents[2]
 
 

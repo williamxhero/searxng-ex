@@ -24,7 +24,6 @@ from unittest.mock import patch
 
 from tests.unit.test_wag_protection import fixture_manifest, registry, WORKSPACE
 
-
 QUARK_RESULT = (
     '<script type="application/json" id="s-data-fixture" data-used-by="hydrate">'
     + json.dumps(
@@ -1340,11 +1339,16 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
         async def capture_senders():
             return [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
 
+        # The shared loop can already own maintenance tasks from ordinary clients.
+        # Keep a strong snapshot so every task created during this search is checked.
+        existing_tasks = set(asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1))
+
         def cancel_handler():
             try:
                 if not self.tls_server.request_entered.wait(3):
                     raise AssertionError('native request did not reach TLS fixture')
-                sender_tasks.extend(asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1))
+                active = asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1)
+                sender_tasks.extend(task for task in active if task not in existing_tasks)
                 search.cancel()
             except BaseException as error:
                 controller_errors.append(error)
@@ -1358,7 +1362,15 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
             self.assertFalse(self.tls_server.body_release.is_set(), 'peer was released before stop proof')
             self.assertEqual(controller_errors, [])
             self.assertTrue(sender_tasks)
-            self.assertTrue(all(task.done() for task in sender_tasks), 'sender Task is still pending')
+            pending = [task for task in sender_tasks if not task.done()]
+            if pending:
+                # Report only coroutine names and state, never arguments, URLs or frame locals.
+                details = [(task.get_coro().__qualname__, task.cancelling()) for task in pending]
+                engine = search.outbound_protection['engines'][0]
+                self.fail(
+                    f"sender Task is still pending: {details}, "
+                    f"status={engine['status']}, outcome={engine['outcome']}, reason={engine['reason']}"
+                )
             self.assertTrue(any(task.cancelled() for task in sender_tasks))
             sockets = [sock for sock, address in self.client_sockets if address[1] == self.tls_server.server_port]
             self.assertTrue(sockets)
@@ -1373,7 +1385,7 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
                 getattr(self.api.open_store(root, manifest=manifest, mode='synthetic'), 'reason', None), 'lock_busy'
             )
             pending = asyncio.run_coroutine_threadsafe(capture_senders(), get_loop()).result(1)
-            self.assertEqual(pending, [], 'residual async work after native Search return')
+            self.assertEqual(set(pending) - existing_tasks, set(), 'residual async work after native Search return')
         finally:
             self.tls_server.body_release.set()
             controller.join(3)

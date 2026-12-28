@@ -102,8 +102,16 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     db.execute("SELECT name FROM sqlite_master WHERE name='registry_amendments'").fetchone()
                 )
 
+    def test_sealed_session_refuses_changed_audit_history(self):
+        self._exercise_amendment(change_history=True)
+
     def test_production_session_amends_atomically_and_replays_refuse(self):
-        from wag_protection import amend_registry, begin_production_maintenance, Refusal
+        self._exercise_amendment(change_history=False)
+
+    def test_source_witness_is_isolated_from_recovery_and_hold_release(self):
+        self._exercise_amendment(change_history=False, source=True)
+
+    def _exercise_amendment(self, *, change_history, source=False):
         from wag_protection import ledger
         from tests.unit.test_wag_protection import (
             fixture_manifest,
@@ -157,43 +165,192 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     return_value={"wall": 10.0, "mono": 20.0, "boot": boot},
                 ),
             ):
-                session = begin_production_maintenance(
-                    root,
-                    manifest=new_manifest,
-                    prior_registry=old,
-                    amendment_engines=("bing",),
-                    authorization="registry:test",
-                    decision="registry_amendment",
-                )
-                self.assertNotIsInstance(session, Refusal)
-                proof = session.seal()
-                from wag_protection import ledger as amend_ledger
+                if source:
+                    self._check_source(root, old, snapshot, boot)
+                    return
+                self._check_hold(root, old, new_manifest, change_history, boot)
 
-                amend_ledger._validate_registry_amendment(
-                    session._store.manifest["registry"],
-                    proof.approved_manifest["registry"],
-                    session._amendment_engines,
+    def _check_hold(self, root, old, new_manifest, change_history, boot):
+        from wag_protection import amend_registry, begin_production_maintenance, Refusal
+
+        session = begin_production_maintenance(
+            root,
+            manifest=new_manifest,
+            prior_registry=old,
+            amendment_engines=("bing",),
+            authorization="registry:test",
+            decision="registry_amendment",
+        )
+        self.assertNotIsInstance(session, Refusal)
+        proof = session.seal()
+        from wag_protection import ledger as amend_ledger
+
+        amend_ledger._validate_registry_amendment(
+            session._store.manifest["registry"],
+            proof.approved_manifest["registry"],
+            session._amendment_engines,
+        )
+        if change_history:
+            with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
+                db.execute(
+                    "INSERT INTO registry_amendments VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        "previous",
+                        "a" * 64,
+                        json_digest(old),
+                        '["bing"]',
+                        9.0,
+                        19.0,
+                        boot,
+                    ),
                 )
-                result = amend_registry(root, authorization="registry:test", proof=proof)
-                if isinstance(result, Refusal):
-                    self.fail(result.reason)
-                self.assertEqual(result.engines, ("bing",))
-                replay = amend_registry(root, authorization="registry:test", proof=proof)
-                self.assertEqual(replay.reason, "capability_refused")
-                with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
-                    self.assertEqual(
-                        db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
-                        json_digest(new),
-                    )
-                    self.assertEqual(
-                        db.execute("SELECT COUNT(*) FROM registry_amendments").fetchone()[0],
-                        1,
-                    )
-                    self.assertIn(
-                        '"live_hold":false',
-                        db.execute("SELECT profile_json FROM engine_identities WHERE engine='bing'").fetchone()[0],
-                    )
-                session.close()
+            refused = amend_registry(root, authorization="registry:test", proof=proof)
+            self.assertEqual(refused.reason, "evidence_unknown")
+            with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
+                self.assertEqual(
+                    db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
+                    json_digest(old),
+                )
+                self.assertEqual(
+                    db.execute("SELECT authorization FROM registry_amendments").fetchall(),
+                    [("previous",)],
+                )
+            session.close()
+            return
+        result = amend_registry(root, authorization="registry:test", proof=proof)
+        if isinstance(result, Refusal):
+            self.fail(result.reason)
+        self.assertEqual(result.engines, ("bing",))
+        replay = amend_registry(root, authorization="registry:test", proof=proof)
+        self.assertEqual(replay.reason, "capability_refused")
+        with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
+            self.assertEqual(
+                db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
+                json_digest(new_manifest["registry"]),
+            )
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM registry_amendments").fetchone()[0],
+                1,
+            )
+            self.assertIn(
+                '"live_hold":false',
+                db.execute("SELECT profile_json FROM engine_identities WHERE engine='bing'").fetchone()[0],
+            )
+        session.close()
+
+    def _check_source(self, root, old, snapshot, boot):
+        from wag_protection import begin_production_maintenance, Refusal, ledger
+        from tests.unit.test_wag_protection import fixture_manifest
+
+        from wag_protection import source_revision
+
+        prior = fixture_manifest(root, old)
+        prior["mode"] = "production"
+        target = copy.deepcopy(prior)
+        target["registry"][0]["source_digest"] = "f" * 64
+        target["files"]["searx/engines/bing.py"] = "f" * 64
+        target["registry_digest"] = json_digest(target["registry"])
+        target["artifact_digest"] = json_digest({key: target[key] for key in source_revision.ARTIFACT_FIELDS})
+        pins = (json_digest(prior), json_digest(target))
+        with (
+            patch.object(ledger, "validate_manifest", return_value=target),
+            patch.object(
+                source_revision,
+                "REVIEWED",
+                frozenset((prior["registry_digest"], target["registry_digest"])),
+            ),
+        ):
+            denied = begin_production_maintenance(
+                root, manifest=target, authorization="source:test", decision="source_revision"
+            )
+            self.assertEqual(denied.reason, "capability_refused")
+            session = ledger.begin_source_revision(
+                root,
+                manifest=target,
+                authorization="source:test",
+                prior=prior,
+                target=target,
+                prior_digest=pins[0],
+                replacement_digest=pins[1],
+            )
+            self.assertNotIsInstance(session, Refusal)
+            target["registry"].clear()
+            with self.assertRaises(ProtectionError):
+                session.seal(clear_poison=(object(),))
+            proof = session.seal()
+            self.assertEqual(proof.capability.decision, "source_revision")
+
+            self._verify_sealed(root, snapshot, boot, session, proof, expected_count=len(old))
+
+    def _verify_sealed(self, root, snapshot, boot, session, proof, *, expected_count):
+        from wag_protection import amend_registry, ledger
+
+        def witness(auth="source:test", db=None):
+            return ledger._recovery_witness(root, auth, "source_revision", proof, db=db)
+
+        self.assertIs(witness()[0], session)
+        with self.assertRaises(ProtectionError) as denied_auth:
+            witness("source:other")
+        self.assertEqual(denied_auth.exception.reason, "capability_refused")
+        with patch.dict(snapshot[0], active="active", sub="running", masked=False, pid=321):
+            with self.assertRaises(ProtectionError) as restarted:
+                witness()
+            self.assertEqual(restarted.exception.reason, "evidence_unknown")
+        with patch.object(ledger, "_clock", return_value={"wall": 310.0, "mono": 320.0, "boot": boot}):
+            with self.assertRaises(ProtectionError) as expired:
+                witness()
+            self.assertEqual(expired.exception.reason, "evidence_unknown")
+        with session._store._locked() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertIs(witness(db=db)[0], session)
+            db.execute("INSERT INTO poison VALUES ('clock_error')")
+            with self.assertRaises(ProtectionError) as changed:
+                witness(db=db)
+            self.assertEqual(changed.exception.reason, "evidence_unknown")
+            db.rollback()
+        self.assertIs(witness()[0], session)
+
+        self.assertEqual(len(proof.approved_manifest["registry"]), expected_count)
+        self.assertEqual(amend_registry(root, authorization="source:test", proof=proof).reason, "capability_refused")
+        self.assertEqual(
+            ledger.recover(root, authorization="source:test", decision="source_revision", proof=proof).reason,
+            "capability_refused",
+        )
+        with self.assertRaises(ProtectionError):
+            session.seal()
+        self._exercise_commit(session, proof, root)
+        session.close()
+        with self.assertRaises(ProtectionError) as closed:
+            witness()
+        self.assertEqual(closed.exception.reason, "capability_refused")
+
+    def _exercise_commit(self, session, proof, root):
+        from wag_protection import ledger, source_revision
+        from wag_protection.contract import load_json
+
+        prior, target, old_pin, new_pin = session._revision
+        old, new = load_json(prior), load_json(target)
+
+        def commit():
+            return ledger.commit_source_revision(
+                root, authorization="source:test", proof=proof, prior_digest=old_pin, replacement_digest=new_pin
+            )
+
+        with patch.object(ledger, "validate_manifest", return_value=new):
+            with patch.object(source_revision, "verify_installations", side_effect=ProtectionError("provenance_error")):
+                self.assertEqual(commit().reason, "provenance_error")
+            with session._store._locked(readonly=True) as db:
+                self.assertEqual(ledger._recovery_snapshot(db), session._snapshot)
+            changes = source_revision.compare_sources(old, new, prior_digest=old_pin, replacement_digest=new_pin)
+            with patch.object(source_revision, "verify_installations", return_value=changes):
+                result = commit()
+                self.assertIsInstance(result, ledger.RegistryAmendmentResult, repr(result))
+                self.assertEqual(commit().reason, "capability_refused")
+            with ledger.Store(root, new, "production")._locked(readonly=True) as db:
+                self.assertEqual(
+                    db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0], new["registry_digest"]
+                )
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM registry_amendments").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

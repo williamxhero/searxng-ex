@@ -9,7 +9,7 @@ from base64 import urlsafe_b64encode, urlsafe_b64decode
 from zlib import compress, decompressobj
 from urllib.parse import parse_qs, urlencode
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import flask
 import babel
@@ -259,7 +259,7 @@ class BooleanChoices:
     def transform_form_items(self, items):
         return items
 
-    def transform_values(self, values):
+    def transform_values(self, values: list[str]) -> Sequence[str | tuple[str, str]]:
         return values
 
     def parse_cookie(self, data_disabled: str, data_enabled: str):
@@ -294,10 +294,10 @@ class BooleanChoices:
         resp.set_cookie('disabled_{0}'.format(self.name), ','.join(disabled_changed), max_age=COOKIE_MAX_AGE)
         resp.set_cookie('enabled_{0}'.format(self.name), ','.join(enabled_changed), max_age=COOKIE_MAX_AGE)
 
-    def get_disabled(self):
+    def get_disabled(self) -> Sequence[str | tuple[str, str]]:
         return self.transform_values(list(self.disabled))
 
-    def get_enabled(self):
+    def get_enabled(self) -> Sequence[str | tuple[str, str]]:
         return self.transform_values(list(self.enabled))
 
 
@@ -316,7 +316,7 @@ class EnginesSetting(BooleanChoices):
     def transform_form_items(self, items):
         return [item[len('engine_') :].replace('_', ' ').replace('  ', '__') for item in items]
 
-    def transform_values(self, values):
+    def transform_values(self, values: list[str]) -> list[tuple[str, str]]:
         if len(values) == 1 and next(iter(values)) == '':
             return []
         transformed_values = []
@@ -324,6 +324,12 @@ class EnginesSetting(BooleanChoices):
             engine, category = value.split('__')
             transformed_values.append((engine, category))
         return transformed_values
+
+    def get_disabled(self) -> list[tuple[str, str]]:
+        return self.transform_values(list(self.disabled))
+
+    def get_enabled(self) -> list[tuple[str, str]]:
+        return self.transform_values(list(self.enabled))
 
 
 class PluginsSetting(BooleanChoices):
@@ -334,6 +340,12 @@ class PluginsSetting(BooleanChoices):
 
     def transform_form_items(self, items):
         return [item[len('plugin_') :] for item in items]
+
+    def get_disabled(self) -> list[str]:
+        return list(self.disabled)
+
+    def get_enabled(self) -> list[str]:
+        return list(self.enabled)
 
 
 class ClientPref:
@@ -457,10 +469,10 @@ class Preferences:
                 get_setting("ui.results_on_new_tab"),
                 locked="results_on_new_tab" in self.cfg.lock,
             ),
-            'doi_resolver': MultipleChoiceSetting(
-                [get_setting("default_doi_resolver")],
+            "doi_resolver": EnumStringSetting(
+                get_setting("default_doi_resolver"),
                 locked="doi_resolver" in self.cfg.lock,
-                choices=DOI_RESOLVERS,
+                choices=["", *DOI_RESOLVERS],
             ),
             'simple_style': EnumStringSetting(
                 get_setting("ui.theme_args.simple_style"),
@@ -536,6 +548,8 @@ class Preferences:
                 self.plugins.parse_cookie(input_data.get('disabled_plugins', ''), input_data.get('enabled_plugins', ''))
             elif user_setting_name == 'tokens':
                 self.tokens.parse(user_setting)
+        if "oa_doi_rewrite" in self.plugins.choices:
+            self.plugins.choices["oa_doi_rewrite"] = bool(self.get_value("doi_resolver"))
 
     def parse_form(self, input_data: dict[str, str]):
         """Parse formular (``<input>``) data from a ``flask.request.form``"""
@@ -564,6 +578,8 @@ class Preferences:
         self.key_value_settings['categories'].parse_form(enabled_categories)  # type: ignore
         self.engines.parse_form(disabled_engines)
         self.plugins.parse_form(disabled_plugins)
+        if "oa_doi_rewrite" in self.plugins.choices:
+            self.plugins.choices["oa_doi_rewrite"] = bool(self.get_value("doi_resolver"))
 
     # cannot be used in case of engines or plugins
     def get_value(self, user_setting_name: str) -> t.Any:

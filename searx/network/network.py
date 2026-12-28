@@ -17,12 +17,24 @@ from itertools import cycle
 from ssl import SSLContext
 
 import httpx
+from curl_cffi import CurlHttpVersion
+from curl_cffi.requests.exceptions import (
+    ConnectionError as CurlConnectionError,
+    ProxyError as CurlProxyError,
+    RequestException,
+)
 
 from searx import logger, sxng_debug
 from searx.extended_types import SXNG_Response
-from .client import new_client, get_loop, AsyncHTTPTransportNoHttp
+from .client import (
+    new_client,
+    new_curl_client,
+    get_loop,
+    DEFAULT_IMPERSONATE,
+    NO_IMPERSONATE,
+    CurlAsyncClient,
+)
 from .raise_for_httperror import raise_for_httperror
-
 
 logger = logger.getChild('network')
 DEFAULT_NAME = '__DEFAULT__'
@@ -88,6 +100,7 @@ class Network:
         'enable_http',
         'verify',
         'enable_http2',
+        'enable_http3',
         'max_connections',
         'max_keepalive_connections',
         'keepalive_expiry',
@@ -107,6 +120,7 @@ class Network:
     )
 
     _TOR_CHECK_RESULT = {}
+    _CLIENT_KWARGS = ('verify', 'max_redirects', 'impersonate', 'curl_options', 'enable_http3')
 
     def __init__(
         # pylint: disable=too-many-arguments
@@ -125,12 +139,15 @@ class Network:
         max_redirects: int = 30,
         logger_name: str = None,  # pyright: ignore[reportArgumentType]
         protected: bool = False,
+        *,
+        enable_http3: bool = False,
     ):
 
         self.protected = protected
         self.enable_http = enable_http
         self.verify = verify
         self.enable_http2 = enable_http2
+        self.enable_http3 = enable_http3
         self.max_connections = max_connections
         self.max_keepalive_connections = max_keepalive_connections
         self.keepalive_expiry = keepalive_expiry
@@ -214,46 +231,60 @@ class Network:
             # pylint: disable=stop-iteration-return
             yield tuple((pattern, next(proxy_url_cycle)) for pattern, proxy_url_cycle in proxy_settings.items())
 
-    async def log_response(self, response: httpx.Response):
-        request = response.request
-        status = f"{response.status_code} {response.reason_phrase}"
-        response_line = f"{response.http_version} {status}"
+    _HTTP_VERSION = {
+        int(CurlHttpVersion.V1_0): "HTTP/1.0",
+        int(CurlHttpVersion.V1_1): "HTTP/1.1",
+        int(CurlHttpVersion.V2_0): "HTTP/2",
+        int(CurlHttpVersion.V2TLS): "HTTP/2",
+        int(CurlHttpVersion.V2_PRIOR_KNOWLEDGE): "HTTP/2",
+        int(CurlHttpVersion.V3): "HTTP/3",
+        int(CurlHttpVersion.V3ONLY): "HTTP/3",
+    }
+
+    async def log_response(self, response):
+        request = getattr(response, 'request', None)
+        http_version = getattr(response, 'http_version', '')
+        if isinstance(http_version, int):
+            http_version = self._HTTP_VERSION.get(http_version, str(http_version))
+        reason = getattr(response, 'reason_phrase', None) or getattr(response, 'reason', '')
+        response_line = f"{http_version} {response.status_code} {reason}".strip()
         content_type = response.headers.get("Content-Type")
         content_type = f' ({content_type})' if content_type else ''
-        self._logger.debug(f'HTTP Request: {request.method} {request.url} "{response_line}"{content_type}')
+        method = request.method if request else '?'
+        url = request.url if request else getattr(response, 'url', '?')
+        self._logger.debug(f'HTTP Request: {method} {url} "{response_line}"{content_type}')
 
     @staticmethod
-    async def check_tor_proxy(client: httpx.AsyncClient, proxies) -> bool:
+    async def check_tor_proxy(client: CurlAsyncClient, proxies) -> bool:
         if proxies in Network._TOR_CHECK_RESULT:
             return Network._TOR_CHECK_RESULT[proxies]
 
-        result = True
-        # ignore client._transport because it is not used with all://
-        for transport in client._mounts.values():  # pylint: disable=protected-access
-            if isinstance(transport, AsyncHTTPTransportNoHttp):
-                continue
-            if getattr(transport, "_pool") and getattr(
-                # pylint: disable=protected-access
-                transport._pool,  # type: ignore
-                "_rdns",
-                False,
-            ):
-                continue
+        if not proxies or not all(url.startswith('socks5h://') for _, url in proxies):
+            Network._TOR_CHECK_RESULT[proxies] = False
             return False
-        response = await client.get("https://check.torproject.org/api/ip", timeout=60)
-        if not response.json()["IsTor"]:
-            result = False
+
+        response = await client.get("https://check.torproject.org/api/ip", timeout=10)
+        result = bool(response.json()["IsTor"])
         Network._TOR_CHECK_RESULT[proxies] = result
         return result
 
-    async def get_client(self, verify: bool | None = None, max_redirects: int | None = None) -> httpx.AsyncClient:
+    async def get_client(
+        self,
+        verify: bool | str | None = None,
+        max_redirects: int | None = None,
+        impersonate: str | None = None,
+        curl_options: dict[int, t.Any] | None = None,
+        enable_http3: bool | None = None,
+    ):
         with self._lifecycle.lease():
-            return await self._get_client(verify, max_redirects)
+            return await self._get_client(verify, max_redirects, impersonate, curl_options, enable_http3)
 
-    async def _get_client(self, verify=None, max_redirects=None):
+    async def _get_client(
+        self, verify=None, max_redirects=None, impersonate=None, curl_options=None, enable_http3=None
+    ):
         # Internal retries belong to the already-admitted operation, not a new lease.
         async with self._lifecycle.client_lock:
-            return await self._create_client(verify, max_redirects)
+            return await self._create_client(verify, max_redirects, impersonate, curl_options, enable_http3)
 
     def _new_client(self, verify, max_redirects, proxies, local_address):
         return new_client(
@@ -275,8 +306,6 @@ class Network:
         from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
 
         context = httpx.create_ssl_context(verify=self.verify, trust_env=False)
-        # Rotating patterns choose one URL per pattern at runtime. Validate each
-        # selectable mount independently and always validate the direct transport.
         routes = dict(self.iter_proxies())
         if any(not urls for urls in routes.values()):
             raise ProtectionError('route_unsupported')
@@ -287,38 +316,67 @@ class Network:
                 pass
         self._guarded_ssl_context = context
 
-    async def _create_client(self, verify, max_redirects):
+    def _check_client_options(self, verify, impersonate, curl_options, enable_http3):
         if self.protected and self.using_tor_proxy:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
 
             raise ProtectionError('route_unsupported')
-
         from searx import settings  # pylint: disable=import-outside-toplevel
 
         if settings['outgoing'].get('wag_protection', {}).get('enabled', False) is not False and not self.protected:
             from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
 
             raise ProtectionError('capability_refused')
+
         if self.protected:
+            from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
             from .protected import _dispatch  # pylint: disable=import-outside-toplevel
 
             _dispatch()
-            if self._guarded_ssl_context is not None and verify is not None and verify != self.verify:
-                from wag_protection import ProtectionError  # pylint: disable=import-outside-toplevel
-
+            if curl_options or enable_http3 is True or impersonate not in (None, DEFAULT_IMPERSONATE, NO_IMPERSONATE):
                 raise ProtectionError('route_unsupported')
-        verify = self._guarded_ssl_context or (self.verify if verify is None else verify)
+            if self._guarded_ssl_context is not None and verify is not None and verify != self.verify:
+                raise ProtectionError('route_unsupported')
+
+    async def _create_client(self, verify, max_redirects, impersonate, curl_options, enable_http3):
+        self._check_client_options(verify, impersonate, curl_options, enable_http3)
+        if self.protected:
+            verify = self._guarded_ssl_context or (self.verify if verify is None else verify)
+        else:
+            verify = self.verify if verify is None else verify
+            impersonate = impersonate or DEFAULT_IMPERSONATE
+            enable_http3 = self.enable_http3 if enable_http3 is None else enable_http3
+
         max_redirects = self.max_redirects if max_redirects is None else max_redirects
         local_address = next(self._local_addresses_cycle)
-        proxies = next(self._proxies_cycle)  # is a tuple so it can be part of the key
-        key = (verify, max_redirects, local_address, proxies)
+        proxies = next(self._proxies_cycle)
+        if self.protected:
+            key = ('protected', verify, max_redirects, local_address, proxies)
+        else:
+            curl_key = tuple(sorted((int(k), v) for k, v in (curl_options or {}).items()))
+            key = ('curl', verify, max_redirects, local_address, proxies, impersonate, curl_key, enable_http3)
+
         if key not in self._clients or self._clients[key].is_closed:
-            client = self._new_client(verify, max_redirects, dict(proxies), local_address)
+            if self.protected:
+                client = self._new_client(verify, max_redirects, dict(proxies), local_address)
+            else:
+                client = new_curl_client(
+                    self.enable_http,
+                    verify,
+                    self.enable_http2,
+                    enable_http3,
+                    self.max_connections,
+                    dict(proxies),
+                    local_address,
+                    max_redirects,
+                    impersonate=impersonate,
+                    curl_options=curl_options,
+                )
             try:
                 if self.using_tor_proxy and not await self.check_tor_proxy(client, proxies):
-                    raise httpx.ProxyError('Network configuration problem: not using Tor')
+                    error = httpx.ProxyError if self.protected else CurlProxyError
+                    raise error('Network configuration problem: not using Tor')
             except BaseException:
-                # Keep ownership even if cancellation or client cleanup also fails.
                 self._clients[key] = client
                 try:
                     await client.aclose()
@@ -345,15 +403,7 @@ class Network:
 
     @staticmethod
     def extract_kwargs_clients(kwargs: dict[str, t.Any]) -> dict[str, t.Any]:
-        kwargs_clients: dict[str, t.Any] = {}
-        if 'verify' in kwargs:
-            kwargs_clients['verify'] = kwargs.pop('verify')
-        if 'max_redirects' in kwargs:
-            kwargs_clients['max_redirects'] = kwargs.pop('max_redirects')
-        if 'allow_redirects' in kwargs:
-            # see https://github.com/encode/httpx/pull/1808
-            kwargs['follow_redirects'] = kwargs.pop('allow_redirects')
-        return kwargs_clients
+        return {key: kwargs.pop(key) for key in Network._CLIENT_KWARGS if key in kwargs}
 
     @staticmethod
     def extract_do_raise_for_httperror(kwargs: dict[str, t.Any]):
@@ -363,20 +413,19 @@ class Network:
             del kwargs['raise_for_httperror']
         return do_raise_for_httperror
 
-    def patch_response(self, response: httpx.Response, do_raise_for_httperror: bool) -> SXNG_Response:
+    def patch_response(self, response, do_raise_for_httperror: bool) -> SXNG_Response:
         if isinstance(response, httpx.Response):
             response = t.cast(SXNG_Response, response)
-            # requests compatibility (response is not streamed)
-            # see also https://www.python-httpx.org/compatibility/#checking-for-4xx5xx-responses
             response.ok = not response.is_error
-
-            # raise an exception
-            if do_raise_for_httperror:
-                try:
-                    raise_for_httperror(response)
-                except:
-                    self._logger.warning(f"HTTP Request failed: {response.request.method} {response.request.url}")
-                    raise
+        if do_raise_for_httperror:
+            try:
+                raise_for_httperror(response)
+            except:
+                request = getattr(response, 'request', None)
+                method = request.method if request else '?'
+                url = request.url if request else getattr(response, 'url', '?')
+                self._logger.warning(f"HTTP Request failed: {method} {url}")
+                raise
         return response
 
     def is_valid_response(self, response: httpx.Response):
@@ -398,6 +447,7 @@ class Network:
             raise ProtectionError('helper_refused')
         do_raise = Network.extract_do_raise_for_httperror(kwargs)
         kwargs_clients = Network.extract_kwargs_clients(kwargs)
+        kwargs.pop('allow_redirects', None)
         kwargs['follow_redirects'] = False
         client = await self._get_client(**kwargs_clients)
         client.cookies = httpx.Cookies(kwargs.pop('cookies', None))
@@ -425,30 +475,30 @@ class Network:
         was_disconnected = False
         do_raise_for_httperror = Network.extract_do_raise_for_httperror(kwargs)
         kwargs_clients = Network.extract_kwargs_clients(kwargs)
+        self._logger.debug("curl_cffi client options: %s", kwargs_clients)
         while retries >= 0:  # pragma: no cover
             client = await self._get_client(**kwargs_clients)
-            cookies = kwargs.pop("cookies", None)
-            client.cookies = httpx.Cookies(cookies)
             try:
+                method = method.upper()
                 if stream:
                     return client.stream(method, url, **kwargs)
-
                 response = await client.request(method, url, **kwargs)
+                if sxng_debug:
+                    await self.log_response(response)
                 if self.is_valid_response(response) or retries <= 0:
                     return self.patch_response(response, do_raise_for_httperror)
-            except httpx.RemoteProtocolError as e:
+                await client.aclose()
+            except CurlConnectionError as error:
                 if not was_disconnected:
-                    # the server has closed the connection:
-                    # try again without decreasing the retries variable & with a new HTTP client
                     was_disconnected = True
                     await client.aclose()
-                    self._logger.warning('httpx.RemoteProtocolError: the server has disconnected, retrying')
+                    self._logger.warning('ConnectionError: the server has disconnected, retrying')
                     continue
                 if retries <= 0:
-                    raise e
-            except (httpx.RequestError, httpx.HTTPStatusError) as e:
+                    raise error
+            except RequestException as error:
                 if retries <= 0:
-                    raise e
+                    raise error
             retries -= 1
 
     async def request(self, method: str, url: str, **kwargs: t.Any) -> SXNG_Response:
@@ -532,6 +582,7 @@ def _initialize(settings_engines, settings_outgoing):
         'enable_http': False,
         'verify': settings_outgoing['verify'],
         'enable_http2': settings_outgoing['enable_http2'],
+        'enable_http3': False,
         'max_connections': settings_outgoing['pool_connections'],
         'max_keepalive_connections': settings_outgoing['pool_maxsize'],
         'keepalive_expiry': settings_outgoing['keepalive_expiry'],

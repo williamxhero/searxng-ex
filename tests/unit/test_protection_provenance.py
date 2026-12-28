@@ -21,7 +21,6 @@ import zipfile
 from wag_protection import contract
 from wag_protection.contract import _read_installed_file
 
-
 WORKSPACE = Path(__file__).resolve().parents[2]
 WHEEL_NAME = "wag_provenance_fixture-1.2.3-py3-none-any.whl"
 DIST_INFO = "wag_provenance_fixture-1.2.3.dist-info"

@@ -1116,7 +1116,7 @@ def _recovery_identity_bytes(store):
 
 def _recovery_snapshot(db):
     return canonical_json({name: [tuple(row) for row in db.execute(f'SELECT rowid,* FROM {name} ORDER BY rowid')]
-                           for name in sorted(TABLES)})
+                           for name in sorted(TABLES | {"registry_amendments"})})
 
 
 # Fixed, cooperative fixture sender: no caller code, network, descendants or
@@ -1485,11 +1485,11 @@ class _ProductionMaintenanceSession:
     """Single-process witness for a closed, stopped systemd sender inventory."""
 
     def __init__(self, root, *, manifest, authorization, decision,
-                 prior_registry=None, amendment_engines=()):
+                 prior_registry=None, amendment_engines=(), revision=None):
         if (
             not recovery_authorization(authorization)
             or type(decision) is not str
-            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment", "source_revision")
         ):
             raise ProtectionError("capability_refused")
         root = canonical_path(root)
@@ -1500,6 +1500,23 @@ class _ProductionMaintenanceSession:
         self._manifest = _freeze_manifest(approved)
         self._amendment_engines = ()
         store_manifest = approved
+        self._revision = None
+        if decision == "source_revision":
+            from .source_revision import compare_sources
+
+            if prior_registry is not None or amendment_engines != () or type(revision) is not tuple or len(revision) != 4:
+                raise ProtectionError("capability_refused")
+            prior, target, prior_pin, target_pin = revision
+            prior = load_json(canonical_json(prior))
+            target = load_json(canonical_json(target))
+            if (type(prior_pin) is not str or type(target_pin) is not str
+                    or self._manifest_json not in (canonical_json(prior), canonical_json(target))):
+                raise ProtectionError("provenance_error")
+            compare_sources(prior, target, prior_digest=prior_pin, replacement_digest=target_pin)
+            self._revision = (canonical_json(prior), canonical_json(target), prior_pin, target_pin)
+            store_manifest = prior
+        elif revision is not None:
+            raise ProtectionError("capability_refused")
         if decision == "registry_amendment":
             prior, _, selected = _validate_registry_amendment(
                 prior_registry, approved["registry"], amendment_engines
@@ -1647,6 +1664,8 @@ class _ProductionMaintenanceSession:
         self._check_owner()
         if self._proof is not None or self._used:
             raise ProtectionError("capability_refused")
+        if self._decision == "source_revision" and clear_poison != ():
+            raise ProtectionError("capability_refused")
         if (
             type(clear_poison) is not tuple
             or len(clear_poison) > 64
@@ -1680,6 +1699,19 @@ class _ProductionMaintenanceSession:
     def close(self):
         self._check_owner()
         self._closed = True
+
+
+def begin_source_revision(root, *, manifest, authorization, prior, target, prior_digest, replacement_digest):
+    """Capture a directional, single-use sender witness. No ledger writes or hold changes."""
+    try:
+        return _ProductionMaintenanceSession(
+            root, manifest=manifest, authorization=authorization, decision="source_revision",
+            revision=(prior, target, prior_digest, replacement_digest),
+        )
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return Refusal("evidence_unknown")
 
 
 def begin_production_maintenance(root, *, manifest, authorization, decision,
@@ -1900,7 +1932,7 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
             or proof._issuance is not _MAINTENANCE_TOKEN
             or authorization != capability.authorization
             or decision != capability.decision
-            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment", "source_revision")
             or root != PRODUCTION_ROOT
             or proof.sender_units != session._units
             or proof.sender_processes != session._before_processes
@@ -1968,6 +2000,48 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
     if _recovery_files(store) != session._files:
         raise ProtectionError("identity_error")
     return session, store, now
+
+
+def commit_source_revision(root, *, authorization, proof, prior_digest, replacement_digest):
+    """Consume a stopped sender proof with independently supplied directional review pins."""
+    from .source_revision import _record_revision, verify_installations
+
+    try:
+        root = canonical_path(root)
+        if (root != PRODUCTION_ROOT or os.geteuid() != 0
+                or type(proof) is not ProductionRecoveryProof
+                or not recovery_authorization(authorization)
+                or type(prior_digest) is not str or type(replacement_digest) is not str):
+            return Refusal("capability_refused")
+        session, store, _ = _recovery_witness(root, authorization, "source_revision", proof)
+        prior_json, target_json, old_pin, new_pin = session._revision
+        if (prior_digest, replacement_digest) != (old_pin, new_pin):
+            return Refusal("provenance_error")
+        prior, target = load_json(prior_json), load_json(target_json)
+        pins = dict(prior_digest=old_pin, replacement_digest=new_pin)
+        with store._locked() as db:
+            db.execute("BEGIN IMMEDIATE")
+            approved = validate_manifest(load_json(session._manifest_json), root, "production")
+            if (canonical_json(approved) not in (prior_json, target_json)
+                    or canonical_json(store.manifest) != prior_json):
+                raise ProtectionError("provenance_error")
+            changes = verify_installations(prior, target, **pins)
+            _, _, now = _recovery_witness(root, authorization, "source_revision", proof, db=db)
+            if db.execute("SELECT 1 FROM attempts WHERE outcome IS NULL LIMIT 1").fetchone():
+                raise ProtectionError("unfinished_attempt")
+            if db.execute("SELECT 1 FROM release_checks WHERE state='claimed' LIMIT 1").fetchone():
+                raise ProtectionError("evidence_unknown")
+            session._used = True
+            row = _record_revision(db, prior, target, authorization=authorization, clock=now, **pins)
+            Store(root, target, "production")._validate(db)
+            result = RegistryAmendmentResult(row, prior["registry_digest"], target["registry_digest"],
+                                             tuple(change[0] for change in changes))
+            _commit(db, root)
+        return result
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return Refusal("evidence_unknown")
 
 
 def amend_registry(root, *, authorization, proof) -> RegistryAmendmentResult | Refusal:
