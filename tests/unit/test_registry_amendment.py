@@ -108,7 +108,10 @@ class RegistryAmendmentContractTest(unittest.TestCase):
     def test_production_session_amends_atomically_and_replays_refuse(self):
         self._exercise_amendment(change_history=False)
 
-    def _exercise_amendment(self, *, change_history):
+    def test_source_witness_is_isolated_from_recovery_and_hold_release(self):
+        self._exercise_amendment(change_history=False, source=True)
+
+    def _exercise_amendment(self, *, change_history, source=False):
         from wag_protection import amend_registry, begin_production_maintenance, Refusal
         from wag_protection import ledger
         from tests.unit.test_wag_protection import (
@@ -163,6 +166,60 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     return_value={"wall": 10.0, "mono": 20.0, "boot": boot},
                 ),
             ):
+                if source:
+                    from wag_protection import source_revision
+
+                    prior = fixture_manifest(root, old)
+                    prior["mode"] = "production"
+                    target = copy.deepcopy(prior)
+                    target["registry"][0]["source_digest"] = "f" * 64
+                    target["files"]["searx/engines/bing.py"] = "f" * 64
+                    target["registry_digest"] = json_digest(target["registry"])
+                    target["artifact_digest"] = json_digest(
+                        {key: target[key] for key in source_revision.ARTIFACT_FIELDS}
+                    )
+                    pins = (json_digest(prior), json_digest(target))
+                    with (
+                        patch.object(ledger, "validate_manifest", return_value=target),
+                        patch.object(
+                            source_revision,
+                            "REVIEWED",
+                            frozenset((prior["registry_digest"], target["registry_digest"])),
+                        ),
+                    ):
+                        denied = begin_production_maintenance(
+                            root, manifest=target, authorization="source:test", decision="source_revision"
+                        )
+                        self.assertEqual(denied.reason, "capability_refused")
+                        session = ledger.begin_source_revision(
+                            root,
+                            manifest=target,
+                            authorization="source:test",
+                            prior=prior,
+                            target=target,
+                            prior_digest=pins[0],
+                            replacement_digest=pins[1],
+                        )
+                        self.assertNotIsInstance(session, Refusal)
+                        target["registry"].clear()
+                        with self.assertRaises(ProtectionError):
+                            session.seal(clear_poison=(object(),))
+                        proof = session.seal()
+                        self.assertEqual(proof.capability.decision, "source_revision")
+                        self.assertEqual(len(proof.approved_manifest["registry"]), len(old))
+                        self.assertEqual(
+                            amend_registry(root, authorization="source:test", proof=proof).reason, "capability_refused"
+                        )
+                        self.assertEqual(
+                            ledger.recover(
+                                root, authorization="source:test", decision="source_revision", proof=proof
+                            ).reason,
+                            "capability_refused",
+                        )
+                        with self.assertRaises(ProtectionError):
+                            session.seal()
+                        session.close()
+                    return
                 session = begin_production_maintenance(
                     root,
                     manifest=new_manifest,

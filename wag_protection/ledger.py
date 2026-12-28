@@ -1485,11 +1485,11 @@ class _ProductionMaintenanceSession:
     """Single-process witness for a closed, stopped systemd sender inventory."""
 
     def __init__(self, root, *, manifest, authorization, decision,
-                 prior_registry=None, amendment_engines=()):
+                 prior_registry=None, amendment_engines=(), revision=None):
         if (
             not recovery_authorization(authorization)
             or type(decision) is not str
-            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment", "source_revision")
         ):
             raise ProtectionError("capability_refused")
         root = canonical_path(root)
@@ -1500,6 +1500,23 @@ class _ProductionMaintenanceSession:
         self._manifest = _freeze_manifest(approved)
         self._amendment_engines = ()
         store_manifest = approved
+        self._revision = None
+        if decision == "source_revision":
+            from .source_revision import compare_sources
+
+            if prior_registry is not None or amendment_engines != () or type(revision) is not tuple or len(revision) != 4:
+                raise ProtectionError("capability_refused")
+            prior, target, prior_pin, target_pin = revision
+            prior = load_json(canonical_json(prior))
+            target = load_json(canonical_json(target))
+            if (type(prior_pin) is not str or type(target_pin) is not str
+                    or self._manifest_json not in (canonical_json(prior), canonical_json(target))):
+                raise ProtectionError("provenance_error")
+            compare_sources(prior, target, prior_digest=prior_pin, replacement_digest=target_pin)
+            self._revision = (canonical_json(prior), canonical_json(target), prior_pin, target_pin)
+            store_manifest = prior
+        elif revision is not None:
+            raise ProtectionError("capability_refused")
         if decision == "registry_amendment":
             prior, _, selected = _validate_registry_amendment(
                 prior_registry, approved["registry"], amendment_engines
@@ -1647,6 +1664,8 @@ class _ProductionMaintenanceSession:
         self._check_owner()
         if self._proof is not None or self._used:
             raise ProtectionError("capability_refused")
+        if self._decision == "source_revision" and clear_poison != ():
+            raise ProtectionError("capability_refused")
         if (
             type(clear_poison) is not tuple
             or len(clear_poison) > 64
@@ -1680,6 +1699,19 @@ class _ProductionMaintenanceSession:
     def close(self):
         self._check_owner()
         self._closed = True
+
+
+def begin_source_revision(root, *, manifest, authorization, prior, target, prior_digest, replacement_digest):
+    """Capture a directional, single-use sender witness. No ledger writes or hold changes."""
+    try:
+        return _ProductionMaintenanceSession(
+            root, manifest=manifest, authorization=authorization, decision="source_revision",
+            revision=(prior, target, prior_digest, replacement_digest),
+        )
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        return Refusal("evidence_unknown")
 
 
 def begin_production_maintenance(root, *, manifest, authorization, decision,
@@ -1900,7 +1932,7 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
             or proof._issuance is not _MAINTENANCE_TOKEN
             or authorization != capability.authorization
             or decision != capability.decision
-            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment")
+            or decision not in ("clock_reanchor", "terminated_sender", "registry_amendment", "source_revision")
             or root != PRODUCTION_ROOT
             or proof.sender_units != session._units
             or proof.sender_processes != session._before_processes
