@@ -206,6 +206,32 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                             session.seal(clear_poison=(object(),))
                         proof = session.seal()
                         self.assertEqual(proof.capability.decision, "source_revision")
+
+                        def witness(auth="source:test", db=None):
+                            return ledger._recovery_witness(root, auth, "source_revision", proof, db=db)
+
+                        self.assertIs(witness()[0], session)
+                        with self.assertRaises(ProtectionError) as denied_auth:
+                            witness("source:other")
+                        self.assertEqual(denied_auth.exception.reason, "capability_refused")
+                        with patch.dict(snapshot[0], active="active", sub="running", masked=False, pid=321):
+                            with self.assertRaises(ProtectionError) as restarted:
+                                witness()
+                            self.assertEqual(restarted.exception.reason, "evidence_unknown")
+                        with patch.object(ledger, "_clock", return_value={"wall": 310.0, "mono": 320.0, "boot": boot}):
+                            with self.assertRaises(ProtectionError) as expired:
+                                witness()
+                            self.assertEqual(expired.exception.reason, "evidence_unknown")
+                        with session._store._locked() as db:
+                            db.execute("BEGIN IMMEDIATE")
+                            self.assertIs(witness(db=db)[0], session)
+                            db.execute("INSERT INTO poison VALUES ('clock_error')")
+                            with self.assertRaises(ProtectionError) as changed:
+                                witness(db=db)
+                            self.assertEqual(changed.exception.reason, "evidence_unknown")
+                            db.rollback()
+                        self.assertIs(witness()[0], session)
+
                         self.assertEqual(len(proof.approved_manifest["registry"]), len(old))
                         self.assertEqual(
                             amend_registry(root, authorization="source:test", proof=proof).reason, "capability_refused"
@@ -219,6 +245,9 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                         with self.assertRaises(ProtectionError):
                             session.seal()
                         session.close()
+                        with self.assertRaises(ProtectionError) as closed:
+                            witness()
+                        self.assertEqual(closed.exception.reason, "capability_refused")
                     return
                 session = begin_production_maintenance(
                     root,
