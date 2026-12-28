@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Check source review before maintenance."""
 
+import hashlib
+from pathlib import Path
 import sqlite3
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -170,3 +174,54 @@ class RevisionTransactionTest(unittest.TestCase):
         self.database.rollback()
         with self.assertRaises(ProtectionError):
             self.apply_pair(self.old, self.new, "forward")
+
+
+class InstallationPairTest(unittest.TestCase):
+    """Use real files in separate temporary package directories."""
+
+    def test_both_installations(self):
+        with tempfile.TemporaryDirectory() as parent:
+            docs = []
+            for digit in ("1", "2"):
+                base = Path(parent) / digit
+                doc = sample(digit)
+                python = Path(sys.executable).resolve()
+                doc.update(
+                    module_root=str(base),
+                    mode="production",
+                    python_executable=str(python),
+                    python_digest=hashlib.sha256(python.read_bytes()).hexdigest(),
+                    distributions={"demo": "1"},
+                )
+                for name in [
+                    *doc["files"],
+                    "wag_protection/ledger.py",
+                    "wag_protection/contract.py",
+                    "wag_protection/__init__.py",
+                    "review_wheels/demo.whl",
+                ]:
+                    path = base / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes((name + digit).encode())
+                    doc["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                for row in doc["registry"]:
+                    row["source_digest"] = doc["files"]["searx/engines/" + row["module"] + ".py"]
+                doc["wheels"] = {"demo.whl": doc["files"]["review_wheels/demo.whl"]}
+                docs.append(refresh(doc))
+            with patch.object(source_revision, "REVIEWED", frozenset(doc["registry_digest"] for doc in docs)):
+
+                def verify():
+                    return source_revision.verify_installations(
+                        docs[0], docs[1], prior_digest=json_digest(docs[0]), replacement_digest=json_digest(docs[1])
+                    )
+
+                self.assertEqual(len(verify()), 2)
+                for doc in docs:
+                    for name in ("wag_protection/ledger.py", "review_wheels/demo.whl"):
+                        path = Path(doc["module_root"]) / name
+                        original = path.read_bytes()
+                        path.write_bytes(b"changed")
+                        with self.assertRaises(ProtectionError):
+                            verify()
+                        path.write_bytes(original)
+                self.assertEqual(len(verify()), 2)

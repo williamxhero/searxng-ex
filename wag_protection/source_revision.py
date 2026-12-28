@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Read-only source review. Callers must separately validate each installed artifact."""
+"""Reviewed source comparison and transactional ledger revision."""
 
 from .contract import ARTIFACT_FIELDS, ProtectionError, canonical_json, json_digest, validate_registry
 
@@ -113,3 +113,43 @@ def _record_revision(db, old, new, *, prior_digest, replacement_digest, authoriz
             db.execute("ROLLBACK TO source_revision")
             db.execute("RELEASE source_revision")
         raise
+
+
+def verify_installations(old, new, *, prior_digest, replacement_digest):
+    """Check both reviewed installations on disk without executing the alternate package.
+
+    The caller must still validate loaded modules in each deployment runtime.
+    """
+    import hashlib
+    from pathlib import Path
+    from .contract import _read_installed_file, canonical_path, load_json
+
+    try:
+        old, new = (load_json(canonical_json(doc)) for doc in (old, new))
+        changes = compare_sources(old, new, prior_digest=prior_digest, replacement_digest=replacement_digest)
+        roots = [canonical_path(doc["module_root"]) for doc in (old, new)]
+        if roots[0].is_relative_to(roots[1]) or roots[1].is_relative_to(roots[0]):
+            raise ProtectionError("provenance_error")
+        for doc, base in zip((old, new), roots, strict=True):
+            if doc["mode"] != "production" or not doc["wheels"] or not doc["distributions"]:
+                raise ProtectionError("provenance_error")
+            if (
+                hashlib.sha256(canonical_path(doc["python_executable"]).read_bytes()).hexdigest()
+                != doc["python_digest"]
+            ):
+                raise ProtectionError("provenance_error")
+            for name in ("wag_protection/ledger.py", "wag_protection/contract.py", "wag_protection/__init__.py"):
+                if name not in doc["files"]:
+                    raise ProtectionError("provenance_error")
+            for wheel, expected in doc["wheels"].items():
+                if Path(wheel).name != wheel or doc["files"].get("review_wheels/" + wheel) != expected:
+                    raise ProtectionError("provenance_error")
+            for name, expected in doc["files"].items():
+                relative = Path(name)
+                if relative.is_absolute() or ".." in relative.parts or str(relative) != name:
+                    raise ProtectionError("provenance_error")
+                if hashlib.sha256(_read_installed_file(base / relative)).hexdigest() != expected:
+                    raise ProtectionError("provenance_error")
+        return changes
+    except (KeyError, ValueError, TypeError, OSError, AttributeError, OverflowError):
+        raise ProtectionError("provenance_error") from None
