@@ -79,18 +79,20 @@ class SourceRevisionTest(unittest.TestCase):
                 replacement_digest=json_digest(old if reverse else new),
             )
 
-    def test_only_reviewed_route_pair_preserves_sources_and_holds(self):
+    def test_reviewed_direct_pair_preserves_sources_and_holds(self):
         old, new = route_pair()
 
         def pins():
             return tuple((doc["registry_digest"], doc["config_digest"]) for doc in (old, new))
 
-        def verify(a, b):
-            return compare_sources(a, b, prior_digest=json_digest(a), replacement_digest=json_digest(b))
+        def verify(before, after):
+            return compare_sources(
+                before, after, prior_digest=json_digest(before), replacement_digest=json_digest(after)
+            )
 
         with patch.object(source_revision, "CHINASO_ROUTE", pins()):
-            for a, b in ((old, new), (new, old)):
-                self.assertEqual(verify(a, b), (("chinaso news", "1" * 64, "1" * 64),))
+            for before, after in ((old, new), (new, old)):
+                self.assertEqual(verify(before, after), (("chinaso news", "1" * 64, "1" * 64),))
             with self.assertRaises(ProtectionError):
                 verify(old, dict(new, config_digest=old["config_digest"]))
         for row, key, value in ((1, "live_hold", False), (0, "proxy_digest", "b" * 64), (0, "live_hold", True)):
@@ -171,7 +173,7 @@ class RevisionTransactionTest(unittest.TestCase):
                 clock={'wall': 10, 'mono': 11, 'boot': 'fixture'},
             )
 
-    def test_direct_profile_transaction_round_trip(self):
+    def test_direct_route_transaction_round_trip(self):
         self.seed(*route_pair())
         pins = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (self.old, self.new))
         with patch.object(source_revision, "CHINASO_ROUTE", pins):
