@@ -102,7 +102,13 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     db.execute("SELECT name FROM sqlite_master WHERE name='registry_amendments'").fetchone()
                 )
 
+    def test_sealed_session_refuses_changed_audit_history(self):
+        self._exercise_amendment(change_history=True)
+
     def test_production_session_amends_atomically_and_replays_refuse(self):
+        self._exercise_amendment(change_history=False)
+
+    def _exercise_amendment(self, *, change_history):
         from wag_protection import amend_registry, begin_production_maintenance, Refusal
         from wag_protection import ledger
         from tests.unit.test_wag_protection import (
@@ -174,6 +180,33 @@ class RegistryAmendmentContractTest(unittest.TestCase):
                     proof.approved_manifest["registry"],
                     session._amendment_engines,
                 )
+                if change_history:
+                    with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
+                        db.execute(
+                            "INSERT INTO registry_amendments VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                "previous",
+                                "a" * 64,
+                                json_digest(old),
+                                '["bing"]',
+                                9.0,
+                                19.0,
+                                boot,
+                            ),
+                        )
+                    refused = amend_registry(root, authorization="registry:test", proof=proof)
+                    self.assertEqual(refused.reason, "evidence_unknown")
+                    with __import__("sqlite3").connect(root / "ledger.sqlite") as db:
+                        self.assertEqual(
+                            db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
+                            json_digest(old),
+                        )
+                        self.assertEqual(
+                            db.execute("SELECT authorization FROM registry_amendments").fetchall(),
+                            [("previous",)],
+                        )
+                    session.close()
+                    return
                 result = amend_registry(root, authorization="registry:test", proof=proof)
                 if isinstance(result, Refusal):
                     self.fail(result.reason)

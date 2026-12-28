@@ -1116,7 +1116,7 @@ def _recovery_identity_bytes(store):
 
 def _recovery_snapshot(db):
     return canonical_json({name: [tuple(row) for row in db.execute(f'SELECT rowid,* FROM {name} ORDER BY rowid')]
-                           for name in sorted(TABLES)})
+                           for name in sorted(TABLES | {"registry_amendments"})})
 
 
 # Fixed, cooperative fixture sender: no caller code, network, descendants or
