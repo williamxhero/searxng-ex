@@ -79,7 +79,7 @@ class SourceRevisionTest(unittest.TestCase):
                 replacement_digest=json_digest(old if reverse else new),
             )
 
-    def test_direct_pair_preserves_sources(self):
+    def test_chinaso_pair_preserves(self):
         old, new = route_pair()
 
         def pins():
@@ -173,7 +173,7 @@ class RevisionTransactionTest(unittest.TestCase):
                 clock={'wall': 10, 'mono': 11, 'boot': 'fixture'},
             )
 
-    def test_direct_route_ledger_round_trip(self):
+    def test_chinaso_ledger_round_trip(self):
         self.seed(*route_pair())
         pins = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (self.old, self.new))
         with patch.object(source_revision, "CHINASO_ROUTE", pins):
