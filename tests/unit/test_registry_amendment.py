@@ -318,10 +318,39 @@ class RegistryAmendmentContractTest(unittest.TestCase):
         )
         with self.assertRaises(ProtectionError):
             session.seal()
+        self._exercise_commit(session, proof, root)
         session.close()
         with self.assertRaises(ProtectionError) as closed:
             witness()
         self.assertEqual(closed.exception.reason, "capability_refused")
+
+    def _exercise_commit(self, session, proof, root):
+        from wag_protection import ledger, source_revision
+        from wag_protection.contract import load_json
+
+        prior, target, old_pin, new_pin = session._revision
+        old, new = load_json(prior), load_json(target)
+
+        def commit():
+            return ledger.commit_source_revision(
+                root, authorization="source:test", proof=proof, prior_digest=old_pin, replacement_digest=new_pin
+            )
+
+        with patch.object(ledger, "validate_manifest", return_value=new):
+            with patch.object(source_revision, "verify_installations", side_effect=ProtectionError("provenance_error")):
+                self.assertEqual(commit().reason, "provenance_error")
+            with session._store._locked(readonly=True) as db:
+                self.assertEqual(ledger._recovery_snapshot(db), session._snapshot)
+            changes = source_revision.compare_sources(old, new, prior_digest=old_pin, replacement_digest=new_pin)
+            with patch.object(source_revision, "verify_installations", return_value=changes):
+                result = commit()
+                self.assertIsInstance(result, ledger.RegistryAmendmentResult, repr(result))
+                self.assertEqual(commit().reason, "capability_refused")
+            with ledger.Store(root, new, "production")._locked(readonly=True) as db:
+                self.assertEqual(
+                    db.execute("SELECT registry_digest FROM contract_meta").fetchone()[0], new["registry_digest"]
+                )
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM registry_amendments").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

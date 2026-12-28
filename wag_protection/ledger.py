@@ -2002,6 +2002,48 @@ def _recovery_witness(root, authorization, decision, proof, *, db=None):
     return session, store, now
 
 
+def commit_source_revision(root, *, authorization, proof, prior_digest, replacement_digest):
+    """Consume a stopped sender proof with independently supplied directional review pins."""
+    from .source_revision import _record_revision, verify_installations
+
+    try:
+        root = canonical_path(root)
+        if (root != PRODUCTION_ROOT or os.geteuid() != 0
+                or type(proof) is not ProductionRecoveryProof
+                or not recovery_authorization(authorization)
+                or type(prior_digest) is not str or type(replacement_digest) is not str):
+            return Refusal("capability_refused")
+        session, store, _ = _recovery_witness(root, authorization, "source_revision", proof)
+        prior_json, target_json, old_pin, new_pin = session._revision
+        if (prior_digest, replacement_digest) != (old_pin, new_pin):
+            return Refusal("provenance_error")
+        prior, target = load_json(prior_json), load_json(target_json)
+        pins = dict(prior_digest=old_pin, replacement_digest=new_pin)
+        with store._locked() as db:
+            db.execute("BEGIN IMMEDIATE")
+            approved = validate_manifest(load_json(session._manifest_json), root, "production")
+            if (canonical_json(approved) not in (prior_json, target_json)
+                    or canonical_json(store.manifest) != prior_json):
+                raise ProtectionError("provenance_error")
+            changes = verify_installations(prior, target, **pins)
+            _, _, now = _recovery_witness(root, authorization, "source_revision", proof, db=db)
+            if db.execute("SELECT 1 FROM attempts WHERE outcome IS NULL LIMIT 1").fetchone():
+                raise ProtectionError("unfinished_attempt")
+            if db.execute("SELECT 1 FROM release_checks WHERE state='claimed' LIMIT 1").fetchone():
+                raise ProtectionError("evidence_unknown")
+            session._used = True
+            row = _record_revision(db, prior, target, authorization=authorization, clock=now, **pins)
+            Store(root, target, "production")._validate(db)
+            result = RegistryAmendmentResult(row, prior["registry_digest"], target["registry_digest"],
+                                             tuple(change[0] for change in changes))
+            _commit(db, root)
+        return result
+    except ProtectionError as error:
+        return Refusal(error.reason)
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return Refusal("evidence_unknown")
+
+
 def amend_registry(root, *, authorization, proof) -> RegistryAmendmentResult | Refusal:
     """Atomically apply an authorized non-quark live-hold amendment."""
     if not recovery_authorization(authorization):
