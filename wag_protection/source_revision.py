@@ -54,3 +54,62 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
         return tuple(changes)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise ProtectionError("provenance_error") from None
+
+
+def _record_revision(db, old, new, *, prior_digest, replacement_digest, authorization, clock):
+    """Apply a reviewed pair inside the caller's locked immediate transaction.
+
+    The maintenance owner must validate the stopped witness, both installations
+    and the current store first. Only the owner can commit. The audit list
+    denotes released holds, which are always empty for a source revision.
+    """
+    from .contract import recovery_authorization
+
+    if not db.in_transaction or not recovery_authorization(authorization):
+        raise ProtectionError("capability_refused")
+    changes = compare_sources(old, new, prior_digest=prior_digest, replacement_digest=replacement_digest)
+    if db.execute(
+        "SELECT 1 FROM registry_amendments WHERE authorization=? UNION ALL "
+        "SELECT 1 FROM recoveries WHERE authorization=?",
+        (authorization, authorization),
+    ).fetchone():
+        raise ProtectionError("capability_refused")
+    db.execute("SAVEPOINT source_revision")
+    try:
+        for engine, before, after in changes:
+            if (
+                db.execute(
+                    "UPDATE engine_identities SET source_digest=? WHERE engine=? AND source_digest=?",
+                    (after, engine, before),
+                ).rowcount
+                != 1
+            ):
+                raise ProtectionError("provenance_error")
+        if (
+            db.execute(
+                "UPDATE contract_meta SET registry_digest=? WHERE singleton=1 AND registry_digest=?",
+                (new["registry_digest"], old["registry_digest"]),
+            ).rowcount
+            != 1
+        ):
+            raise ProtectionError("provenance_error")
+        row = db.execute(
+            "INSERT INTO registry_amendments "
+            "(authorization,old_registry_digest,new_registry_digest,engines_json,wall,mono,boot) "
+            "VALUES (?,?,?,'[]',?,?,?)",
+            (
+                authorization,
+                old["registry_digest"],
+                new["registry_digest"],
+                clock["wall"],
+                clock["mono"],
+                clock["boot"],
+            ),
+        )
+        db.execute("RELEASE source_revision")
+        return row.lastrowid
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK TO source_revision")
+            db.execute("RELEASE source_revision")
+        raise
