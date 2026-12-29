@@ -158,6 +158,21 @@ def _validated_store(config, runtime_settings):
     return store
 
 
+def _descriptor_admission(root, manifest, config_digest):
+    """Reuse open_store's validated copy within this read only."""
+    mode = manifest['mode']
+    if manifest.get('config_digest') == config_digest:
+        store = open_store(root, manifest=manifest, mode=mode, readonly=True)
+        if not isinstance(store, Refusal):
+            return store.manifest, store.check_admission()
+        refusal = store
+    else:
+        refusal = Refusal('provenance_error')
+    # No handle on refusal. Authenticate the reported digests independently
+    # without retrying the ledger or opening it on configuration drift.
+    return validate_manifest(manifest, Path(root), mode), refusal
+
+
 def protection_descriptor():
     """Current config/storage diagnostics only; never call an engine or send."""
     from searx import settings  # pylint: disable=import-outside-toplevel
@@ -180,13 +195,8 @@ def protection_descriptor():
         if len(raw) > 128 * 1024:
             return descriptor
         manifest = load_json(raw.decode('utf-8'))
-        manifest = validate_manifest(manifest, Path(config['root']), manifest['mode'])
+        manifest, refusal = _descriptor_admission(config['root'], manifest, descriptor['config_digest'])
         descriptor.update(artifact_digest=manifest['artifact_digest'], registry_digest=manifest['registry_digest'])
-        if descriptor['config_digest'] != manifest['config_digest']:
-            return descriptor
-        # Retain the production acceptance hold; this descriptor is no permit.
-        store = open_store(config['root'], manifest=manifest, mode=manifest['mode'], readonly=True)
-        refusal = store if isinstance(store, Refusal) else store.check_admission()
         descriptor.update(admission='blocked' if refusal else 'available', reason=refusal.reason if refusal else None)
     except (OSError, ValueError, TypeError, KeyError, PackageNotFoundError):
         descriptor.update(enabled=True, admission='blocked', reason='provenance_error')

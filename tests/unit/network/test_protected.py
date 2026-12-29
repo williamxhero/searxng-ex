@@ -659,6 +659,7 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         from searx import settings
         from searx.network.network import NETWORKS
         from searx.network.protected import protection_descriptor
+        from wag_protection.contract import validate_manifest
 
         route = {'all://': [f'http://127.0.0.1:{self.server.server_port}']}
         search, root, manifest = self.native_search_fixture(bing_proxies=route)
@@ -666,9 +667,19 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         self.assertFalse(NETWORKS['quark'].proxies)
         self.assertNotIn('127.0.0.1', json.dumps(manifest['registry']))
         before = (root / 'ledger.sqlite').read_bytes()
-        self.assertEqual(protection_descriptor()['admission'], 'available')
+        with patch('wag_protection.ledger.validate_manifest', wraps=validate_manifest) as validate:
+            with patch('searx.network.protected.validate_manifest', validate):
+                for count in (1, 2):
+                    self.assertEqual(protection_descriptor()['admission'], 'available')
+                    self.assertEqual(validate.call_count, count)
+        with patch('searx.network.protected.open_store', return_value=self.api.Refusal('lock_busy')) as blocked:
+            descriptor = protection_descriptor()
+            self.assertEqual(descriptor['reason'], 'lock_busy')
+            self.assertEqual(descriptor['artifact_digest'], manifest['artifact_digest'])
+            blocked.assert_called_once()
         settings['engines'][0]['proxies'] = {'all://': ['http://127.0.0.1:1']}
-        self.assertEqual(protection_descriptor()['reason'], 'provenance_error')
+        with patch('searx.network.protected.open_store', side_effect=AssertionError('configuration drift')):
+            self.assertEqual(protection_descriptor()['reason'], 'provenance_error')
         search.search_standard()
         summary = search.result_container.outbound_protection
         assert summary is not None
