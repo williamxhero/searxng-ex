@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Verify the protected general engine requests without network access."""
+
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+from lxml.html import fromstring
+
+from searx.engines import grokipedia, yahoo
+from wag_protection.ledger import CURRENT_DISPATCH
+
+
+class GeneralTests(TestCase):
+    @patch.object(yahoo, "logger", Mock(), create=True)
+    def test_yahoo_protected_does_not_share_session_or_follow_redirect(self):
+        params = dict(searxng_locale='zh-CN', pageno=1, time_range=None, cookies={}, safesearch=1)
+        cache = Mock()
+        token = CURRENT_DISPATCH.set(object())
+        try:
+            with patch.object(yahoo, 'CACHE', cache, create=True), patch.object(yahoo, 'get') as fetch:
+                yahoo.request('北京 & Shanghai', params)
+                url = urlsplit(params['url'])
+                self.assertEqual(url.scheme, 'https')
+                self.assertEqual(parse_qs(url.query)['p'], ['北京 & Shanghai'])
+                self.assertNotIn('YBV', params['cookies'])
+                redirect = SimpleNamespace(status_code=302, headers={'location': '/next'}, cookies={'YBV': 'v0.2'})
+                self.assertIs(yahoo._yahoo_html(redirect), redirect)
+                fetch.assert_not_called()
+                self.assertEqual(cache.mock_calls, [])
+                html = '<div class="algo-sr"><div class="compTitle"><a href="https://example.org/"><h3>Title</h3></a></div></div>'
+                rows = yahoo.response(SimpleNamespace(status_code=200, html=lambda: fromstring(html)))
+                self.assertEqual(rows[0].url, 'https://example.org/')
+        finally:
+            CURRENT_DISPATCH.reset(token)
+        with patch.object(yahoo, 'CACHE', create=True) as store:
+            store.get.return_value = 'normal'
+            yahoo.request('test', params)
+            self.assertEqual(params['cookies']['YBV'], 'normal')
+
+    def test_reference_query_keeps_pagination_and_publisher(self):
+        params = grokipedia.request('天文 & AI', {'pageno': 2})
+        url = urlsplit(params['url'])
+        self.assertEqual((url.scheme, url.hostname), ('https', 'grokipedia.com'))
+        self.assertEqual(parse_qs(url.query), {'query': ['天文 & AI'], 'offset': ['10'], 'limit': ['10']})
+        rows = grokipedia.response(SimpleNamespace(json=lambda: {
+            'results': [{'slug': 'Test', 'title': 'Test', 'snippet': 'sample'}]
+        }))
+        self.assertEqual(rows[0].url, 'https://grokipedia.com/page/Test')

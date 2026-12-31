@@ -131,6 +131,13 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertNotIn((target, source_revision.WEB_TARGET), reviewed)
         self.assertNotIn((source_revision.IMAGE_TARGET, target), reviewed)
 
+    def test_general_sources_only_extend_the_existing_registry(self):
+        target = source_revision.GENERAL_TARGET
+        reviewed = source_revision.REVIEWED_ADDITIONS
+        self.assertEqual(reviewed[source_revision.SO_TARGET, target], ("grokipedia", "yahoo"))
+        self.assertNotIn((target, source_revision.SO_TARGET), reviewed)
+        self.assertNotIn((source_revision.WEB_TARGET, target), reviewed)
+
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
             compare_sources(
