@@ -89,7 +89,7 @@ class EngineOutcome:
     results: object = None
 
 
-RECOVERY_DECISIONS = frozenset(('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment'))
+RECOVERY_DECISIONS = frozenset(('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment', 'stale_poison'))
 _MAINTENANCE_TOKEN = object()
 
 

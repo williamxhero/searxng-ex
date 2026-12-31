@@ -278,6 +278,18 @@ class StoreTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
     def open(self):
         return self.api.open_store(self.root, manifest=self.manifest, mode='synthetic')
 
+    def test_prior_stale_poison_receipt_is_readable_but_unknown_decisions_are_not(self):
+        with sqlite3.connect(self.root / 'ledger.sqlite') as db:
+            db.execute(
+                "INSERT INTO recoveries VALUES (1,?,?,?,?,?,?,?)",
+                ('existing-recovery', json.dumps(self.now), '["unfinished_attempt"]', self.boot,
+                 self.now['wall'], self.now['mono'], 'stale_poison'),
+            )
+        self.assertNotIsInstance(self.open(), self.api.Refusal)
+        with sqlite3.connect(self.root / 'ledger.sqlite') as db:
+            db.execute("UPDATE recoveries SET decision='unrecognized'")
+        self.assertEqual(self.open().reason, 'schema_error')
+
     def legacy_fixture(self, name='legacy-state', *, unfinished=False, poison=()):
         root = Path(self.parent.name) / name
         root.mkdir(mode=0o700)

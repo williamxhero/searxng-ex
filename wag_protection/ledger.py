@@ -578,7 +578,7 @@ class Store:
             if (not _valid_clock(load_json(row['old_checkpoint']))
                     or not isinstance(poison, list) or any(not isinstance(reason, str) for reason in poison)
                     or not _valid_clock({'wall': row['wall'], 'mono': row['mono'], 'boot': row['new_boot']})
-                    or row['decision'] not in ('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment')):
+                    or row['decision'] not in ('clock_reanchor', 'terminated_sender', 'combined', 'registry_amendment', 'stale_poison')):
                 raise ProtectionError('schema_error')
         for row in db.execute('SELECT * FROM registry_amendments'):
             engines = load_json(row['engines_json'])
@@ -2148,7 +2148,13 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
                 raise ProtectionError('evidence_unknown')
             if decision == 'clock_reanchor' and unfinished:
                 raise ProtectionError('evidence_unknown')
-            if decision == 'terminated_sender' and not _clock_matches(checkpoint, now):
+            if decision == 'stale_poison':
+                if unfinished or not proof.capability.clear_poison:
+                    raise ProtectionError('evidence_unknown')
+                if any(selection.reason != 'unfinished_attempt'
+                       for selection in proof.capability.clear_poison):
+                    raise ProtectionError('evidence_unknown')
+            if decision in ('terminated_sender', 'stale_poison') and not _clock_matches(checkpoint, now):
                 raise ProtectionError('clock_error')
             reanchor = decision in ('clock_reanchor', 'combined')
             changed = attempts if reanchor else unfinished
@@ -2156,7 +2162,8 @@ def recover(root, *, authorization, decision, proof) -> RecoveryResult | Refusal
             for selection in proof.capability.clear_poison:
                 if ((selection.rowid, selection.reason) not in poison
                         or (selection.reason == 'clock_error' and not reanchor)
-                        or (selection.reason == 'unfinished_attempt' and not unfinished)):
+                        or (selection.reason == 'unfinished_attempt' and not unfinished
+                            and decision != 'stale_poison')):
                     raise ProtectionError('evidence_unknown')
             old_pauses = {row['engine']: (row['strikes'], row['until']) for row in db.execute('SELECT * FROM pauses')}
             affected = {row['engine'] for row in unfinished}
