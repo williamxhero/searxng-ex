@@ -11,18 +11,26 @@ REVIEWED = frozenset(
 )
 
 
-# Directional registry and configuration pairs that may add engines. The pair stays empty until a
-# candidate manifest and its engine source digests have been reviewed. Existing
-# source revisions keep using REVIEWED and cannot add registry rows.
-REVIEWED_ADDITIONS = {}
-
-
 CHINASO_ROUTE = (
     ("05943269d830f6e3e23376dc79ecec58c884886aedbf75a2a69f2dba06935637",
      "a3c74f673a20630d1ab7ea1f62ff82d22fc20eef8f9259620fdb3d2ddf1f0cc1"),
     ("f3417f53ba154b0061afe75566f3204e1110509a19f6e33cc7efd3b6c77f5a5c",
      "590ff80598f65ed58165e8388e4b3f155d52f87031dc5fd65a5d77e2314aa8bb"),
 )
+
+
+# Only the forward transition adds identities. Preserve them on rollback so
+# attempts, aliases and pauses remain attributable after an image query.
+IMAGE_TARGET = (
+    "053e89e6153a8615ed969d1a119194e13581ba497caec0147ef3dd5bd951485c",
+    "12d71748c8ec61c62871375e484db1dd53631185c80800ea7fbafc9ca5632585",
+)
+REVIEWED_ADDITIONS = {
+    (CHINASO_ROUTE[1], IMAGE_TARGET): (
+        "artic", "devicons", "findthatmeme", "flickr", "frinkiac", "iconify", "imgur",
+        "naver images", "openclipart", "pinterest", "selfhst icons", "uxwing", "wikicommons.images",
+    )
+}
 
 
 def _registry(doc, pin):

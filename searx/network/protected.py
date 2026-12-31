@@ -34,6 +34,8 @@ ENGINE_CONFIG_FIELDS = frozenset(
         'language_support',
         'quark_category',
         'chinaso_news_source',
+        'naver_category',
+        'wc_search_type',
         'search_type',
     )
 )

@@ -753,6 +753,28 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             protected.resolved_config_digest([dict(direct, name='bing', engine='bing')], {})
         self.assertEqual(self.client_sockets, [])
 
+    def test_image_parser_modes_are_bound_to_reviewed_settings(self):
+        from searx.network import protected
+        from wag_protection import ProtectionError
+
+        for name, module, key, value in (
+            ('naver images', 'naver', 'naver_category', 'images'),
+            ('wikicommons.images', 'wikicommons', 'wc_search_type', 'image'),
+        ):
+            settings = {key: value, 'categories': ['images']}
+            engine = dict(settings, name=name, engine=module)
+            entry = {'engine': name, 'module': module, 'profile': {'live_hold': False, 'settings': settings}}
+            store = SimpleNamespace(manifest={'registry': [entry]})
+            with patch.object(protected, 'get_store', return_value=store):
+                self.assertIs(protected.validate_engine_settings(engine), entry)
+                changed = dict(engine, **{key: 'video'})
+                self.assertNotEqual(
+                    protected.resolved_config_digest([engine], {}), protected.resolved_config_digest([changed], {})
+                )
+                with self.assertRaises(ProtectionError):
+                    protected.validate_engine_settings(changed)
+        self.assertEqual(self.client_sockets, [])
+
     def test_engine_proxy_profile_binding(self):
         from searx.network import protected
         from wag_protection import ProtectionError
