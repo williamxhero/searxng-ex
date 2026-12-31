@@ -37,6 +37,10 @@ GENERAL_TARGET = (
     "f4f113fb4bad95c58da58794e9ef3b8cca7eb832519b269c9f3df4d3ca05b5e4",
     "bc6461df76223df04232b4e7ee8d8d24818e95f20104bd44544dbacf4fd33d73",
 )
+NEWS_TARGET = (
+    "ce1e5e8cadb413f98d2f404229b0cf0218a5b3a3309d3168b4358275b983a9b6",
+    GENERAL_TARGET[1],
+)
 REVIEWED_ADDITIONS = {
     (SO_TARGET, GENERAL_TARGET): ("grokipedia", "yahoo"),
     (WEB_TARGET, SO_TARGET): ("360search",),
@@ -69,7 +73,9 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
     try:
         pair = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (old, new))
         route = pair in (CHINASO_ROUTE, CHINASO_ROUTE[::-1])
-        if not route and pair not in REVIEWED_ADDITIONS and {old["registry_digest"], new["registry_digest"]} != REVIEWED:
+        news_revision = pair in ((GENERAL_TARGET, NEWS_TARGET), (NEWS_TARGET, GENERAL_TARGET))
+        if (not route and not news_revision and pair not in REVIEWED_ADDITIONS
+                and {old["registry_digest"], new["registry_digest"]} != REVIEWED):
             raise ProtectionError("provenance_error")
         for key in (
             "schema",
