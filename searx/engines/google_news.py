@@ -36,6 +36,9 @@ safesearch = False
 
 
 def request(query: str, params: "OnlineParams") -> None:
+    from curl_cffi import CurlOpt  # pylint: disable=import-outside-toplevel
+    from wag_protection.ledger import CURRENT_DISPATCH  # pylint: disable=import-outside-toplevel
+
     google_request(
         query,
         params,
@@ -45,6 +48,11 @@ def request(query: str, params: "OnlineParams") -> None:
         use_safesearch=False,
         use_locales=False,
     )
+    # The guarded HTTP/1 transport has no curl backend. Translate only the
+    # known no-reuse option. Leave any future options for the guard to reject.
+    if CURRENT_DISPATCH.get() is not None and params.get("curl_options") == {CurlOpt.FORBID_REUSE: 1}:
+        del params["curl_options"]
+        params["headers"]["Connection"] = "close"
 
 
 def response(resp: "SXNG_Response") -> EngineResults:

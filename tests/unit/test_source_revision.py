@@ -138,6 +138,24 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertNotIn((target, source_revision.SO_TARGET), reviewed)
         self.assertNotIn((source_revision.WEB_TARGET, target), reviewed)
 
+    def test_news_revision_requires_the_exact_config_in_both_directions(self):
+        old = self.old
+        new = copy.deepcopy(old)
+        row = new["registry"][0]
+        row["source_digest"] = "4" * 64
+        new["files"]["searx/engines/" + row["module"] + ".py"] = row["source_digest"]
+        refresh(new)
+        with patch.object(source_revision, "GENERAL_TARGET", (old["registry_digest"], old["config_digest"])), \
+                patch.object(source_revision, "NEWS_TARGET", (new["registry_digest"], new["config_digest"])):
+            for left, right in ((old, new), (new, old)):
+                changes = compare_sources(left, right, prior_digest=json_digest(left), replacement_digest=json_digest(right))
+                self.assertEqual(len(changes), 1)
+            old["config_digest"] = new["config_digest"] = "b" * 64
+            refresh(old)
+            refresh(new)
+            with self.assertRaises(ProtectionError):
+                compare_sources(old, new, prior_digest=json_digest(old), replacement_digest=json_digest(new))
+
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
             compare_sources(
