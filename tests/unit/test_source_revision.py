@@ -156,6 +156,12 @@ class SourceRevisionTest(unittest.TestCase):
             with self.assertRaises(ProtectionError):
                 compare_sources(old, new, prior_digest=json_digest(old), replacement_digest=json_digest(new))
 
+    def test_chinaso_time_revision_preserves_settings_and_identities(self):
+        target = source_revision.CHINASO_UTC_TARGET
+        self.assertEqual(target[1], source_revision.NEWS_TARGET[1])
+        self.assertNotEqual(target[0], source_revision.NEWS_TARGET[0])
+        self.assertNotIn((source_revision.NEWS_TARGET, target), source_revision.REVIEWED_ADDITIONS)
+
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
             compare_sources(
