@@ -7,6 +7,7 @@ import binascii
 import csv
 import configparser
 import email.message
+import errno
 import hashlib
 import importlib.metadata
 import io
@@ -561,6 +562,55 @@ def _wheel_console_launchers(wheel_payload, distribution, artifact_python=None):
     return launchers
 
 
+def _linux_directory_opener():
+    # Linux x86-64 LP64 ABI only. Other targets retain the descriptor walk.
+    if sys.platform != 'linux' or os.uname().machine != 'x86_64' or sys.maxsize != 2**63 - 1:
+        return None
+    try:
+        import ctypes  # pylint: disable=import-outside-toplevel
+
+        syscall = ctypes.CDLL(None, use_errno=True).syscall
+    except (ImportError, AttributeError, OSError):
+        return None
+    syscall.restype = ctypes.c_long
+    # open_how {flags, mode, resolve}. RESOLVE_NO_SYMLINKS includes magic links.
+    how = (ctypes.c_uint64 * 3)(os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC, 0, 0x04)
+
+    def open_directory(name):
+        # __NR_openat2, AT_FDCWD. The absolute name is checked by the caller.
+        fd = syscall(437, -100, name, ctypes.byref(how), ctypes.sizeof(how))
+        if fd < 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        return fd
+
+    return open_directory
+
+
+_OPEN_DIRECTORY = _linux_directory_opener()
+
+
+def _open_parent(parts):
+    if _OPEN_DIRECTORY is not None:
+        name = os.fsencode('/'.join(parts[:-1]) or '/')
+        if b'\x00' in name:
+            raise ValueError('invalid installed payload')
+        try:
+            return _OPEN_DIRECTORY(name)
+        except OSError as error:
+            if error.errno not in (errno.ENOSYS, errno.EPERM, errno.ENAMETOOLONG):
+                raise
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open('/', flags)
+    for component in parts[1:-1]:
+        try:
+            child = os.open(component, flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+        parent = child
+    return parent
+
+
 def _read_installed_file(path):
     """Walk absolute Linux paths without following links or reusing prior reads."""
     parts = path.parts
@@ -571,14 +621,9 @@ def _read_installed_file(path):
         if not path.is_file():
             raise ValueError('invalid installed payload')
         return path.read_bytes()
-    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        parent = os.open('/', flags)
+        parent = _open_parent(parts)
         try:
-            for component in parts[1:-1]:
-                child = os.open(component, flags, dir_fd=parent)
-                previous, parent = parent, child
-                os.close(previous)
             before = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError('invalid installed payload')

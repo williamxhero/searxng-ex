@@ -5,6 +5,7 @@
 
 import base64
 import csv
+import errno
 from hashlib import sha256
 import importlib.metadata
 import io
@@ -57,6 +58,34 @@ NATIVE_FILES = (
 
 
 class InstalledFileReadTest(TestCase):
+    @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
+    def test_unavailable_syscall_uses_safe_walk_without_following_links(self):
+        for code in (errno.ENOSYS, errno.EPERM, errno.ENAMETOOLONG):
+            with self.subTest(code=code), patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(code, "blocked")):
+                self.test_fresh_bytes_and_replaced_ancestor()
+
+    @skipUnless(contract._OPEN_DIRECTORY, "requires Linux x86-64")
+    def test_lookup_refusal_never_retries_an_unsafe_path(self):
+        with patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(errno.ELOOP, "link")), patch.object(
+            os, "open", side_effect=AssertionError
+        ):
+            with self.assertRaises(ValueError):
+                _read_installed_file(Path("/a/b"))
+        with self.assertRaises(ValueError):
+            _read_installed_file(Path("/a\x00b/c"))
+
+    @skipUnless(contract._OPEN_DIRECTORY, "requires Linux x86-64")
+    def test_directory_closed_on_stream_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            member = Path(directory).resolve() / "module"
+            member.write_bytes(b"content")
+            fd = os.open(member.parent, os.O_DIRECTORY | os.O_RDONLY)
+            with patch.object(contract, "_OPEN_DIRECTORY", return_value=fd), patch.object(io, "FileIO", side_effect=OSError):
+                with self.assertRaises(ValueError):
+                    _read_installed_file(member)
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
     def test_fresh_bytes_and_replaced_ancestor(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -82,6 +111,7 @@ class InstalledFileReadTest(TestCase):
                     _read_installed_file(path)
 
     @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
+    @patch.object(contract, "_OPEN_DIRECTORY", None)
     def test_stream_creation_failure_closes_file_and_directories(self):
         with tempfile.TemporaryDirectory() as directory:
             member = Path(directory).resolve() / "module"
