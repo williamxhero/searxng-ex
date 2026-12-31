@@ -222,6 +222,33 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
     def _validate(self, manifest):
         return contract.validate_manifest(manifest, Path(manifest["root"]), manifest["mode"])
 
+    def test_warm_index_rechecks_archive_and_installed_bytes(self):
+        manifest = self._manifest()
+        with patch.dict(contract._WHEEL_INDEX, clear=True), patch.object(
+            contract, "_wheel_payload", wraps=contract._wheel_payload
+        ) as unpack:
+            self._validate(manifest)
+            self._validate(manifest)
+            self.assertEqual(unpack.call_count, 1)
+            with self.assertRaises(TypeError):
+                contract._WHEEL_INDEX[manifest["wheels"][WHEEL_NAME]][1][PAYLOAD] = None
+            installed = self.site / PAYLOAD
+            original = installed.read_bytes()
+            installed.write_bytes(b"x" * len(original))
+            with self.assertRaises(ValueError):
+                self._validate(manifest)
+            installed.write_bytes(original)
+            self.wheel.write_bytes(b"x" * self.wheel.stat().st_size)
+            with self.assertRaises(ValueError):
+                self._validate(manifest)
+            self.assertEqual(unpack.call_count, 1)
+
+    def test_oversized_index_entry_is_not_retained(self):
+        manifest = self._manifest()
+        with patch.dict(contract._WHEEL_INDEX, clear=True), patch.object(contract, "_WHEEL_LIMIT", 1):
+            self._validate(manifest)
+            self.assertFalse(contract._WHEEL_INDEX)
+
     def test_production_rejects_empty_inventories(self):
         for missing in ("distributions", "wheels", "both"):
             with self.subTest(missing=missing):

@@ -110,21 +110,21 @@ class LauncherTest(unittest.TestCase):
             path.write_bytes(contents)
             record = info / 'RECORD'
             record.write_text(name + ',,\n', encoding='utf-8')
-            self.assertIn(name, contract._installed_payload(distribution, launchers, payload))
+            self.assertIn(name, contract._installed_payload(distribution, launchers))
             for wrong in ('../bin/example', 'review_launchers/../example'):
                 record.write_text(wrong + ',,\n', encoding='utf-8')
                 with self.assertRaises(ValueError):
-                    contract._installed_payload(distribution, launchers, payload)
+                    contract._installed_payload(distribution, launchers)
             record.write_text(name + ',,\n', encoding='utf-8')
             path.unlink()
             with self.assertRaises((ValueError, FileNotFoundError)):
-                contract._installed_payload(distribution, launchers, payload)
+                contract._installed_payload(distribution, launchers)
             path.write_bytes(contents.replace(b'/usr/bin/python3.12', b'/usr/bin/uwsgi'))
             with self.assertRaises(ValueError):
-                contract._installed_payload(distribution, launchers, payload)
+                contract._installed_payload(distribution, launchers)
             path.write_bytes(contents + b'# changed')
             with self.assertRaises(ValueError):
-                contract._installed_payload(distribution, launchers, payload)
+                contract._installed_payload(distribution, launchers)
 
 
 class ForkCleanupTest(unittest.TestCase):
