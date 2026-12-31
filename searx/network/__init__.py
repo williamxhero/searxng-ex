@@ -106,10 +106,12 @@ async def _protected_request(context, network, method, url, **kwargs):
     from wag_protection import EngineFailure  # pylint: disable=import-outside-toplevel
 
     remaining = context.deadline - default_timer()
-    if remaining <= 0:
+    # A later engine shares the original deadline. A percentage alone can
+    # leave only a few milliseconds for TLS cleanup and durable settlement.
+    budget = remaining - min(0.25, max(0.1, remaining * 0.1))
+    if budget <= 0:
         raise EngineFailure('timeout')
     # Keep the request in the dispatch task so its reservation remains valid.
-    budget = remaining - min(0.25, remaining * 0.1)
     try:
         async with asyncio.timeout(budget):
             return await network.request(method, url, **kwargs)

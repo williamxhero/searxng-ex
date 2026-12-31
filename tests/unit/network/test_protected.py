@@ -1605,6 +1605,30 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
         self.assertEqual(result.result_count, 1)
         self.assertEqual((result.reservations, result.connection_attempts, result.http_attempts), (1, 1, 1))
 
+    def test_short_remaining_budget_reserves_time_for_transport_cleanup(self):
+        from searx.network import _protected_request
+        from wag_protection import EngineFailure
+
+        calls = []
+
+        class DelayedClose:
+            async def request(self, method, url):
+                calls.append(method)
+                try:
+                    await asyncio.sleep(10)
+                finally:
+                    await asyncio.sleep(0.05)
+
+        async def exercise():
+            for remaining in (0.25, 0.08):
+                context = SimpleNamespace(deadline=time.monotonic() + remaining)
+                with self.assertRaises(EngineFailure):
+                    await _protected_request(context, DelayedClose(), 'GET', 'https://example.org/')
+                self.assertLess(time.monotonic(), context.deadline)
+
+        asyncio.run(exercise())
+        self.assertEqual(calls, ['GET'])
+
     def test_slow_native_request_stops_before_hard_deadline_without_poison(self):
         import sqlite3
         from searx.network import _protected_request
