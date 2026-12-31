@@ -101,6 +101,22 @@ def _protected_dispatch():
     return _dispatch()
 
 
+async def _protected_request(context, network, method, url, **kwargs):
+    """Leave time for cooperative cancellation and accounting before the hard stop."""
+    from wag_protection import EngineFailure  # pylint: disable=import-outside-toplevel
+
+    remaining = context.deadline - default_timer()
+    if remaining <= 0:
+        raise EngineFailure('timeout')
+    # Keep the request in the dispatch task so its reservation remains valid.
+    budget = remaining - min(0.25, remaining * 0.1)
+    try:
+        async with asyncio.timeout(budget):
+            return await network.request(method, url, **kwargs)
+    except TimeoutError:
+        raise EngineFailure('timeout') from None
+
+
 def request(method: str, url: str, **kwargs: t.Any) -> SXNG_Response:
     """same as requests/requests/api.py request(...)"""
     context = _protected_dispatch()
@@ -111,7 +127,7 @@ def request(method: str, url: str, **kwargs: t.Any) -> SXNG_Response:
         if network is None or not network.protected:
             raise ProtectionError('capability_refused')
         with _record_http_time():
-            return context.run_async(lambda: network.request(method, url, **kwargs), get_loop())
+            return context.run_async(lambda: _protected_request(context, network, method, url, **kwargs), get_loop())
     with _record_http_time() as start_time:
         network = get_context_network()
         timeout = _get_timeout(start_time, kwargs)

@@ -1523,6 +1523,41 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
         self.assertEqual(result.result_count, 1)
         self.assertEqual((result.reservations, result.connection_attempts, result.http_attempts), (1, 1, 1))
 
+    def test_slow_native_request_stops_before_hard_deadline_without_poison(self):
+        import sqlite3
+        from searx.network import _protected_request
+        from searx.network.client import get_loop
+
+        stopped = threading.Event()
+
+        class SlowNetwork:
+            async def request(self, method, url):
+                try:
+                    await asyncio.sleep(10)
+                finally:
+                    stopped.set()
+
+        def send(context, request):
+            return context.run_async(
+                lambda: _protected_request(context, SlowNetwork(), 'GET', 'https://example.org/'), get_loop()
+            )
+
+        result = self.store.run_engine(
+            'quark',
+            caller='native_search',
+            deadline_mono=time.monotonic() + 1.5,
+            build=lambda: None,
+            send=send,
+            parse=lambda response: response,
+            observer=self.api.DispatchNotification(),
+        )
+        self.assertTrue(stopped.is_set())
+        self.assertEqual((result.outcome, result.reservations), ('timeout', 1))
+        with sqlite3.connect(self.root / 'ledger.sqlite') as db:
+            self.assertEqual(db.execute('SELECT outcome FROM attempts').fetchall(), [('timeout',)])
+            self.assertEqual(db.execute('SELECT reason FROM poison').fetchall(), [])
+        self.assertIsNone(self.store.check_admission())
+
     def test_reservation_notification_rejects_child_task_and_foreign_thread(self):
         from searx.network.client import get_loop
 
