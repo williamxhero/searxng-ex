@@ -431,13 +431,13 @@ engines:
     engine: artic
     shortcut: arc
     timeout: 4.0
-    disabled: true
+    disabled: false
 
   - name: artstation
     engine: artstation
     shortcut: as
     categories: images
-    disabled: true
+    disabled: false
 
   - name: arxiv
     engine: arxiv
@@ -518,7 +518,7 @@ engines:
     categories: [images]
     engine: baidu
     shortcut: bdi
-    disabled: true
+    disabled: false
 
   - name: baidu kaifa
     baidu_category: it
@@ -739,7 +739,7 @@ engines:
     engine: devicons
     shortcut: di
     timeout: 3.0
-    disabled: true
+    disabled: false
 
   - name: ddg definitions
     engine: duckduckgo_definitions
@@ -1025,7 +1025,7 @@ engines:
   - name: findthatmeme
     engine: findthatmeme
     shortcut: ftm
-    disabled: true
+    disabled: false
 
   - name: fireball
     engine: fireball
@@ -1056,7 +1056,7 @@ engines:
   - name: flickr
     shortcut: fl
     engine: flickr_noapi
-    disabled: true
+    disabled: false
 
   - name: flickr_api
     # You can use the engine using the official stable API, but you need an API
@@ -1090,7 +1090,7 @@ engines:
   - name: frinkiac
     engine: frinkiac
     shortcut: frk
-    disabled: true
+    disabled: false
 
   - name: fynd
     engine: xpath
@@ -1161,7 +1161,7 @@ engines:
   - name: giphy
     engine: giphy
     shortcut: gif
-    disabled: true
+    disabled: false
 
   - name: gitlab
     engine: gitlab
@@ -1349,7 +1349,7 @@ engines:
   - name: iconify
     engine: iconify
     shortcut: ico
-    disabled: true
+    disabled: false
 
   - name: iseek
     engine: iseek
@@ -1389,7 +1389,7 @@ engines:
   - name: imgur
     engine: imgur
     shortcut: img
-    disabled: true
+    disabled: false
 
   - name: ina
     engine: ina
@@ -1879,8 +1879,8 @@ engines:
   - name: openclipart
     engine: openclipart
     shortcut: ocl
-    inactive: true
-    disabled: true
+    inactive: false
+    disabled: false
     timeout: 30
 
   - name: openlibrary
@@ -2020,8 +2020,8 @@ engines:
   - name: pixiv
     shortcut: pv
     engine: pixiv
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
     remove_ai_images: false
     pixiv_image_proxies:
       - https://pximg.example.org
@@ -2129,7 +2129,7 @@ engines:
     categories: [images]
     engine: quark
     shortcut: qki
-    disabled: true
+    disabled: false
 
   - name: qwant
     qwant_categ: web
@@ -2285,7 +2285,7 @@ engines:
   - name: selfhst icons
     engine: selfhst
     shortcut: si
-    disabled: true
+    disabled: false
 
   - name: sepiasearch
     engine: sepiasearch
@@ -2964,7 +2964,7 @@ engines:
     categories: [images]
     engine: naver
     shortcut: nvri
-    disabled: true
+    disabled: false
 
   - name: naver news
     naver_category: news
@@ -3225,7 +3225,7 @@ engines:
   - name: uxwing
     engine: uxwing
     shortcut: ux
-    disabled: true
+    disabled: false
 
   - name: voidlinux
     engine: voidlinux
