@@ -93,7 +93,7 @@ def _engine_route_digest(engine):
     # An explicitly direct domestic route must be independently pinned in the
     # reviewed engine profile. Absence still means inherit the default network.
     if (engine.get('name'), engine.get('engine')) in (
-        ('chinaso news', 'chinaso'), ('360search', '360search')
+        ('chinaso news', 'chinaso'), ('360search', '360search'), ('sina', 'sina')
     ) and engine['proxies'] == {}:
         return json_digest({})
     return engine_proxy_digest(engine['proxies'])
