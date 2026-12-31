@@ -58,7 +58,7 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
         ):
             if canonical_json(old[key]) != canonical_json(new[key]):
                 raise ProtectionError("provenance_error")
-        if not route and old["config_digest"] != new["config_digest"]:
+        if not route and pair not in REVIEWED_ADDITIONS and old["config_digest"] != new["config_digest"]:
             raise ProtectionError("provenance_error")
         old_rows = _registry(old, prior_digest)
         new_rows = _registry(new, replacement_digest)

@@ -52,6 +52,7 @@ def add_fixture_engine(doc, name="zzimage"):
         "engine": name, "domestic": False, "module": name, "capability": "online_one_send",
         "source_digest": "3" * 64, "profile": {"live_hold": False, "settings": {}}, "aliases": [name],
     }
+    doc["config_digest"] = "c" * 64
     doc["registry"].append(entry)
     doc["registry"].sort(key=lambda row: row["engine"])
     doc["files"]["searx/engines/" + name + ".py"] = entry["source_digest"]
@@ -139,6 +140,11 @@ class SourceRevisionTest(unittest.TestCase):
             with self.assertRaises(ProtectionError):
                 compare_sources(target, self.old, prior_digest=json_digest(target),
                                 replacement_digest=json_digest(self.old))
+            drift = copy.deepcopy(target)
+            drift["config_digest"] = self.old["config_digest"]
+            refresh(drift)
+            with self.assertRaises(ProtectionError):
+                compare_sources(self.old, drift, prior_digest=json_digest(self.old), replacement_digest=json_digest(drift))
             changed = copy.deepcopy(args)
             for doc in changed:
                 doc["config_digest"] = "e" * 64
