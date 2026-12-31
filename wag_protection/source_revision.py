@@ -29,7 +29,12 @@ WEB_TARGET = (
     "1c151ff4b03a5dd310932eb9a0dd4994143ba259ed4663f1b01e9ee554f37af6",
     "0489592dd964980269d6cec3c0b6a49a53fdd41ec120ebe02996cfc76d0f702d",
 )
+SO_TARGET = (
+    "7b5a94baaa6fc6c9f80b649b218991761e6a006c618a5b832187fdc40925468d",
+    "d6de78e53670114f505bbaccb5d03d491a32802b97c8b2f79481777b7cc02081",
+)
 REVIEWED_ADDITIONS = {
+    (WEB_TARGET, SO_TARGET): ("360search",),
     (IMAGE_TARGET, WEB_TARGET): (
         "google news", "keenable", "mwmbl", "naver news", "s1search", "seznam", "yahoo news",
     ),

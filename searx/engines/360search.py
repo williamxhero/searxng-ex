@@ -73,6 +73,13 @@ def request(query, params):
     if time_range_dict.get(params['time_range']):
         query_params["adv_t"] = time_range_dict.get(params['time_range'])
     params["url"] = f"{base_url}/s?{urlencode(query_params)}"
+    # Protected searches send the query exactly once. Parse the first response
+    # as received, including any refusal, without a cookie preflight or replay.
+    from wag_protection.ledger import CURRENT_DISPATCH  # pylint: disable=import-outside-toplevel
+
+    if CURRENT_DISPATCH.get() is not None:
+        return params
+
     # get token by calling the query page
     logger.debug("querying url: %s", params["url"])
     cookie = get_cookie(params["url"])

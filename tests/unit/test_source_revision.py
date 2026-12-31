@@ -124,6 +124,13 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertNotIn((target, previous), reviewed)
         self.assertNotIn((source_revision.CHINASO_ROUTE[1], target), reviewed)
 
+    def test_domestic_search_has_one_forward_transition(self):
+        target = source_revision.SO_TARGET
+        reviewed = source_revision.REVIEWED_ADDITIONS
+        self.assertEqual(reviewed[source_revision.WEB_TARGET, target], ("360search",))
+        self.assertNotIn((target, source_revision.WEB_TARGET), reviewed)
+        self.assertNotIn((source_revision.IMAGE_TARGET, target), reviewed)
+
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
             compare_sources(
