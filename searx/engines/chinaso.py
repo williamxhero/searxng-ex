@@ -42,7 +42,7 @@ import base64
 import secrets
 
 from urllib.parse import urlencode
-from datetime import datetime
+from datetime import datetime, timezone
 
 from searx.exceptions import SearxEngineAPIException
 from searx.utils import html_to_text
@@ -124,10 +124,15 @@ def response(resp):
 
     for entry in data["data"]["data"]:
         published_date = None
-        if entry.get("timestamp"):
+        # The API supplies Unix seconds. A naive local datetime loses the
+        # instant when the JSON encoder serializes it on a different host.
+        stamp = entry.get("timestamp")
+        if type(stamp) is int or (isinstance(stamp, str) and stamp.isascii() and stamp.isdecimal()):
             try:
-                published_date = datetime.fromtimestamp(int(entry["timestamp"]))
-            except (ValueError, TypeError):
+                seconds = int(stamp)
+                if 0 < seconds < 100_000_000_000:
+                    published_date = datetime.fromtimestamp(seconds, tz=timezone.utc)
+            except (ValueError, OverflowError, OSError):
                 pass
 
         results.append(
