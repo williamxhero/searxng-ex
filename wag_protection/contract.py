@@ -18,6 +18,8 @@ import re
 import stat
 import sys
 import sysconfig
+import threading
+from types import MappingProxyType
 from typing import Literal, NotRequired, TypeGuard, TypedDict, cast
 import zipfile
 
@@ -432,12 +434,19 @@ def _installed_path(distribution, name=''):
     return canonical_path(path)
 
 
-def _wheel_payload(path):
-    if path.stat().st_size > 64 * 1024 * 1024:
+# Only cache the immutable interpretation of freshly authenticated archive bytes.
+# Never cache paths, installed file reads, admission decisions or manifest checks.
+_WHEEL_INDEX = {}
+_WHEEL_LOCK = threading.Lock()
+_WHEEL_LIMIT = 16 * 1024 * 1024
+
+
+def _wheel_payload(raw):
+    if len(raw) > 64 * 1024 * 1024:
         raise ValueError('wheel too large')
     payload = {}
     try:
-        with zipfile.ZipFile(path) as archive:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             seen = set()
             for info in archive.infolist():
                 directory = info.is_dir()
@@ -454,11 +463,28 @@ def _wheel_payload(path):
                 if file_type not in (0, 0o100000):
                     raise ValueError('invalid wheel payload')
                 contents = archive.read(info)
-                payload[info.filename] = (hashlib.sha256(contents).hexdigest(), len(contents), contents)
+                metadata = contents if name.endswith(('.dist-info/METADATA', '.dist-info/entry_points.txt')) else b''
+                payload[info.filename] = (hashlib.sha256(contents).hexdigest(), len(contents), metadata)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         raise ValueError('invalid wheel payload') from error
     if not payload:
         raise ValueError('invalid wheel payload')
+    return MappingProxyType(payload)
+
+
+def _verified_wheel(raw, digest):
+    with _WHEEL_LOCK:
+        cached = _WHEEL_INDEX.get(digest)
+        if cached is not None:
+            return cached[1]
+    payload = _wheel_payload(raw)
+    size = sum(len(name) + len(entry[2]) + 384 for name, entry in payload.items())
+    if size <= _WHEEL_LIMIT:
+        with _WHEEL_LOCK:
+            while _WHEEL_INDEX and (len(_WHEEL_INDEX) >= 64 or
+                                    sum(item[0] for item in _WHEEL_INDEX.values()) + size > _WHEEL_LIMIT):
+                del _WHEEL_INDEX[next(iter(_WHEEL_INDEX))]
+            _WHEEL_INDEX[digest] = (size, payload)
     return payload
 
 
@@ -571,7 +597,7 @@ def _read_installed_file(path):
         raise ValueError('invalid installed payload') from error
 
 
-def _installed_payload(distribution, launchers, wheel_payload):
+def _installed_payload(distribution, launchers):
     record = distribution.read_text('RECORD')
     if not record:
         raise ValueError('missing installed record')
@@ -590,18 +616,12 @@ def _installed_payload(distribution, launchers, wheel_payload):
         contents = _read_installed_file(raw_path)
         if name in launchers and contents != launchers[name][1]:
             raise ValueError('installed launcher mismatch')
-        wheel_entry = wheel_payload.get(name)
-        # The approved archive member already has a digest for these same bytes.
-        # Installer outputs can differ and must be hashed independently.
-        if wheel_entry is not None and contents == wheel_entry[2]:
-            payload_digest = wheel_entry[0]
-        else:
-            payload_digest = hashlib.sha256(contents).hexdigest()
+        payload_digest = hashlib.sha256(contents).hexdigest()
         if digest and payload_digest != _record_digest(digest):
             raise ValueError('installed payload mismatch')
         if size and (not size.isdigit() or int(size) != len(contents)):
             raise ValueError('installed payload mismatch')
-        payload[name] = (payload_digest, len(contents), contents)
+        payload[name] = (payload_digest, len(contents))
     return payload
 
 
@@ -621,7 +641,7 @@ def _validate_wheel_metadata(wheel_name, wheel_payload, distribution, version):
         raise ValueError('wheel metadata mismatch')
 
 
-def _validate_dependency_provenance(distributions, wheels, files, mode, python):
+def _validate_dependency_provenance(distributions, wheels, files, mode, python, archives):
     if not isinstance(distributions, dict) or not isinstance(wheels, dict):
         raise ValueError('invalid dependencies')
     if mode == 'production' and (not distributions or not wheels):
@@ -664,7 +684,7 @@ def _validate_dependency_provenance(distributions, wheels, files, mode, python):
         if len(matches) != 1:
             raise ValueError('unverified wheel artifact')
         wheel_path = matches[0]
-        wheel_payload = _wheel_payload(canonical_path(Path(__file__).resolve().parent.parent / wheel_path))
+        wheel_payload = archives[wheel_path]
         _validate_wheel_metadata(name, wheel_payload, distribution, version)
         installed_distribution = installed[distribution][1]
         if artifact_python and _installed_path(installed_distribution) != module_root:
@@ -674,12 +694,12 @@ def _validate_dependency_provenance(distributions, wheels, files, mode, python):
             if claimed.intersection(launchers):
                 raise ValueError('duplicate artifact launcher')
             claimed.update(launchers)
-        installed_payload = _installed_payload(installed_distribution, launchers, wheel_payload)
+        installed_payload = _installed_payload(installed_distribution, launchers)
         if not (set(wheel_payload) | set(launchers)).issubset(installed_payload):
             raise ValueError('installed payload mismatch')
         metadata_name = next(path for path in wheel_payload if path.endswith('.dist-info/METADATA'))
         record_name = str(Path(metadata_name).with_name('RECORD'))
-        for payload_name, (digest, size, _) in installed_payload.items():
+        for payload_name, (digest, size) in installed_payload.items():
             if payload_name in launchers:
                 continue
             if payload_name in wheel_payload and payload_name != record_name:
@@ -787,12 +807,17 @@ def validate_manifest(manifest, root, mode):
     files = manifest['files']
     if not isinstance(files, dict) or not files:
         raise ValueError('missing artifact files')
+    archives = {}
     for name, expected in files.items():
         relative = Path(name)
         if relative.is_absolute() or '..' in relative.parts or str(relative) != name or not hex_value(expected, 64):
             raise ValueError('invalid artifact path')
-        if hashlib.sha256(_read_installed_file(module_root / relative)).hexdigest() != expected:
+        contents = _read_installed_file(module_root / relative)
+        if hashlib.sha256(contents).hexdigest() != expected:
             raise ValueError('artifact file mismatch')
+        if (relative.suffix == '.whl' and isinstance(manifest['wheels'], dict)
+                and manifest['wheels'].get(relative.name) == expected):
+            archives[name] = _verified_wheel(contents, expected)
     required_files = (
         'wag_protection/__init__.py', 'wag_protection/ledger.py', 'wag_protection/contract.py',
         'searx/data/engine_traits.json', 'searx/engines/__init__.py',
@@ -807,7 +832,7 @@ def validate_manifest(manifest, root, mode):
     if any(name not in files for name in required_files):
         raise ValueError('missing native artifact file')
     _validate_loaded_sources(module_root, files)
-    _validate_dependency_provenance(manifest['distributions'], manifest['wheels'], files, mode, python)
+    _validate_dependency_provenance(manifest['distributions'], manifest['wheels'], files, mode, python, archives)
     registry = validate_registry(manifest['registry'])
     if json_digest(registry) != manifest['registry_digest']:
         raise ValueError('registry mismatch')
