@@ -25,7 +25,14 @@ IMAGE_TARGET = (
     "053e89e6153a8615ed969d1a119194e13581ba497caec0147ef3dd5bd951485c",
     "12d71748c8ec61c62871375e484db1dd53631185c80800ea7fbafc9ca5632585",
 )
+WEB_TARGET = (
+    "1c151ff4b03a5dd310932eb9a0dd4994143ba259ed4663f1b01e9ee554f37af6",
+    "0489592dd964980269d6cec3c0b6a49a53fdd41ec120ebe02996cfc76d0f702d",
+)
 REVIEWED_ADDITIONS = {
+    (IMAGE_TARGET, WEB_TARGET): (
+        "google news", "keenable", "mwmbl", "naver news", "s1search", "seznam", "yahoo news",
+    ),
     (CHINASO_ROUTE[1], IMAGE_TARGET): (
         "artic", "devicons", "findthatmeme", "flickr", "frinkiac", "iconify", "imgur",
         "naver images", "openclipart", "pinterest", "selfhst icons", "uxwing", "wikicommons.images",

@@ -115,6 +115,15 @@ class SourceRevisionTest(unittest.TestCase):
                 verify(old, new)
             new = original
 
+    def test_additional_web_engines_have_only_one_directional_transition(self):
+        previous, target = source_revision.IMAGE_TARGET, source_revision.WEB_TARGET
+        reviewed = source_revision.REVIEWED_ADDITIONS
+        self.assertEqual(reviewed[previous, target], (
+            "google news", "keenable", "mwmbl", "naver news", "s1search", "seznam", "yahoo news",
+        ))
+        self.assertNotIn((target, previous), reviewed)
+        self.assertNotIn((source_revision.CHINASO_ROUTE[1], target), reviewed)
+
     def test_unreviewed(self):
         with self.assertRaises(ProtectionError):
             compare_sources(
