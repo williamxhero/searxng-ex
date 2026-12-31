@@ -46,6 +46,17 @@ def refresh(doc):
     return doc
 
 
+def add_fixture_engine(doc, name="zzimage"):
+    entry = {
+        "engine": name, "domestic": False, "module": name, "capability": "online_one_send",
+        "source_digest": "3" * 64, "profile": {"live_hold": False, "settings": {}}, "aliases": [name],
+    }
+    doc["registry"].append(entry)
+    doc["registry"].sort(key=lambda row: row["engine"])
+    doc["files"]["searx/engines/" + name + ".py"] = entry["source_digest"]
+    return refresh(doc)
+
+
 class SourceRevisionTest(unittest.TestCase):
     """Exercise review, source binding and policy invariance."""
 
@@ -76,6 +87,21 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertEqual(self.compare(self.new, self.old), tuple((name, b, a) for name, a, b in forward))
         with self.assertRaises(ProtectionError):
             self.compare(self.old, self.new, True)
+
+    def test_engine_addition_requires_an_exact_reviewed_registry_pair(self):
+        target = add_fixture_engine(sample("1"))
+        args = (self.old, target)
+        pins = {"prior_digest": json_digest(self.old), "replacement_digest": json_digest(target)}
+        pair = (self.old["registry_digest"], target["registry_digest"])
+        with patch.object(source_revision, "REVIEWED", frozenset(pair)):
+            with self.assertRaises(ProtectionError):
+                compare_sources(*args, **pins)
+            with patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
+                self.assertEqual(compare_sources(*args, **pins), (("zzimage", None, "3" * 64),))
+                removed = sample("2")
+                with self.assertRaises(ProtectionError):
+                    compare_sources(self.old, removed, prior_digest=json_digest(self.old),
+                                    replacement_digest=json_digest(removed))
 
     def test_rehashed_changes(self):
         for change in (
@@ -151,8 +177,29 @@ class RevisionTransactionTest(unittest.TestCase):
         self.assertEqual(tuple(self.database.execute("SELECT * FROM pauses").fetchone()), ("quark", 3, 999))
         self.assertEqual(self.database.execute("SELECT reason FROM poison").fetchone()[0], "clock_error")
 
-    def test_audit_failure_rollback(self):
+    def test_reviewed_addition_is_inserted_atomically_with_aliases(self):
+        target = add_fixture_engine(sample("1"))
+        pair = (self.old["registry_digest"], target["registry_digest"])
+        with patch.object(source_revision, "REVIEWED", frozenset(pair)), \
+             patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
+            source_revision._record_revision(
+                self.database, self.old, target, prior_digest=json_digest(self.old),
+                replacement_digest=json_digest(target), authorization="add-image",
+                clock={"wall": 10, "mono": 11, "boot": "fixture"},
+            )
+        self.assertEqual(
+            tuple(self.database.execute("SELECT engine,source_digest FROM engine_identities WHERE engine='zzimage'").fetchone()),
+            ("zzimage", "3" * 64),
+        )
+        self.assertEqual(
+            self.database.execute("SELECT engine FROM aliases WHERE alias='zzimage'").fetchone()[0], "zzimage"
+        )
+        self.assertEqual(
+            self.database.execute("SELECT registry_digest FROM contract_meta").fetchone()[0],
+            target["registry_digest"],
+        )
 
+    def test_audit_failure_rollback(self):
         self.database.execute(
             "CREATE TEMP TRIGGER interrupt BEFORE INSERT ON registry_amendments "
             "BEGIN SELECT RAISE(ABORT,'interrupted'); END"
@@ -160,6 +207,25 @@ class RevisionTransactionTest(unittest.TestCase):
         before = list(self.database.iterdump())
         with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
             self.apply_pair(self.old, self.new, "forward")
+        self.assertTrue(self.database.in_transaction)
+        self.assertEqual(list(self.database.iterdump()), before)
+
+    def test_reviewed_addition_rolls_back_when_audit_write_fails(self):
+        target = add_fixture_engine(sample("1"))
+        pair = (self.old["registry_digest"], target["registry_digest"])
+        self.database.execute(
+            "CREATE TEMP TRIGGER interrupt BEFORE INSERT ON registry_amendments "
+            "BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+        )
+        before = list(self.database.iterdump())
+        with patch.object(source_revision, "REVIEWED", frozenset(pair)), \
+             patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
+                source_revision._record_revision(
+                    self.database, self.old, target, prior_digest=json_digest(self.old),
+                    replacement_digest=json_digest(target), authorization="add-image-failed",
+                    clock={"wall": 10, "mono": 11, "boot": "fixture"},
+                )
         self.assertTrue(self.database.in_transaction)
         self.assertEqual(list(self.database.iterdump()), before)
 

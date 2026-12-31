@@ -11,6 +11,12 @@ REVIEWED = frozenset(
 )
 
 
+# Exact registry pairs that may add engines. The pair stays empty until a
+# candidate manifest and its engine source digests have been reviewed. Existing
+# source revisions keep using REVIEWED and cannot add registry rows.
+REVIEWED_ADDITIONS = {}
+
+
 def _registry(doc, pin):
     if json_digest(doc) != pin or json_digest({k: doc[k] for k in ARTIFACT_FIELDS}) != doc["artifact_digest"]:
         raise ProtectionError("provenance_error")
@@ -43,12 +49,26 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
         ):
             if canonical_json(old[key]) != canonical_json(new[key]):
                 raise ProtectionError("provenance_error")
+        old_rows = _registry(old, prior_digest)
+        new_rows = _registry(new, replacement_digest)
+        old_by_name = {row["engine"]: row for row in old_rows}
+        new_by_name = {row["engine"]: row for row in new_rows}
+        if not old_by_name.keys() <= new_by_name.keys():
+            raise ProtectionError("provenance_error")
+        additions = tuple(sorted(new_by_name.keys() - old_by_name.keys()))
+        reviewed_additions = REVIEWED_ADDITIONS.get((old["registry_digest"], new["registry_digest"]))
+        if (additions and reviewed_additions != additions
+                or not additions and reviewed_additions is not None):
+            raise ProtectionError("provenance_error")
         changes = []
-        for left, right in zip(_registry(old, prior_digest), _registry(new, replacement_digest), strict=True):
+        for name, left in old_by_name.items():
+            right = new_by_name[name]
             if canonical_json(dict(left, source_digest=right["source_digest"])) != canonical_json(right):
                 raise ProtectionError("provenance_error")
             if left["source_digest"] != right["source_digest"]:
-                changes.append((left["engine"], left["source_digest"], right["source_digest"]))
+                changes.append((name, left["source_digest"], right["source_digest"]))
+        for name in additions:
+            changes.append((name, None, new_by_name[name]["source_digest"]))
         if not changes:
             raise ProtectionError("provenance_error")
         return tuple(changes)
@@ -76,14 +96,15 @@ def _record_revision(db, old, new, *, prior_digest, replacement_digest, authoriz
         raise ProtectionError("capability_refused")
     db.execute("SAVEPOINT source_revision")
     try:
+        new_rows = {row["engine"]: row for row in new["registry"]}
         for engine, before, after in changes:
-            if (
-                db.execute(
-                    "UPDATE engine_identities SET source_digest=? WHERE engine=? AND source_digest=?",
-                    (after, engine, before),
-                ).rowcount
-                != 1
-            ):
+            if before is None:
+                from .ledger import _insert_registry
+                _insert_registry(db, [new_rows[engine]])
+            elif db.execute(
+                "UPDATE engine_identities SET source_digest=? WHERE engine=? AND source_digest=?",
+                (after, engine, before),
+            ).rowcount != 1:
                 raise ProtectionError("provenance_error")
         if (
             db.execute(
