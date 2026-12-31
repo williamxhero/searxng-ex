@@ -156,6 +156,10 @@ def request(query: str, params: "OnlineParams") -> None:
         domain = region2domain[parts[-1]]
     logger.debug("domain selected: %s", domain)
     params["url"] = f"https://{domain}/search?{urlencode(url_params)}"
+    # A protected dispatch may use local search preferences but never a
+    # cached session from an unrelated search or a second network request.
+    if _protected_search():
+        return
     if ybv := CACHE.get("YBV"):
         params["cookies"]["YBV"] = ybv
 
@@ -179,7 +183,15 @@ def parse_url(url_string: str) -> str:
     return unquote(url_string[start:end])
 
 
+def _protected_search() -> bool:
+    from wag_protection.ledger import CURRENT_DISPATCH  # pylint: disable=import-outside-toplevel
+
+    return CURRENT_DISPATCH.get() is not None
+
+
 def _yahoo_html(resp: "SXNG_Response") -> "SXNG_Response":
+    if _protected_search():
+        return resp
     cookies = dict(resp.search_params["cookies"])
     params = resp.search_params
     for _ in range(_YBV_HOPS):

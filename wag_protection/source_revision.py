@@ -33,7 +33,12 @@ SO_TARGET = (
     "7b5a94baaa6fc6c9f80b649b218991761e6a006c618a5b832187fdc40925468d",
     "d6de78e53670114f505bbaccb5d03d491a32802b97c8b2f79481777b7cc02081",
 )
+GENERAL_TARGET = (
+    "f4f113fb4bad95c58da58794e9ef3b8cca7eb832519b269c9f3df4d3ca05b5e4",
+    "bc6461df76223df04232b4e7ee8d8d24818e95f20104bd44544dbacf4fd33d73",
+)
 REVIEWED_ADDITIONS = {
+    (SO_TARGET, GENERAL_TARGET): ("grokipedia", "yahoo"),
     (WEB_TARGET, SO_TARGET): ("360search",),
     (IMAGE_TARGET, WEB_TARGET): (
         "google news", "keenable", "mwmbl", "naver news", "s1search", "seznam", "yahoo news",
