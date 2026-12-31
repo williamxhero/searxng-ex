@@ -87,10 +87,18 @@ def _proxy_endpoint(address):
     return {'scheme': url.scheme, 'host': url.host, 'port': url.port}
 
 
+def _engine_route_digest(engine):
+    # An explicitly direct domestic route must be independently pinned in the
+    # reviewed engine profile. Absence still means inherit the default network.
+    if (engine.get('name'), engine.get('engine')) == ('chinaso news', 'chinaso') and engine['proxies'] == {}:
+        return json_digest({})
+    return engine_proxy_digest(engine['proxies'])
+
+
 def _engine_projection(engine):
     fields = {key: engine[key] for key in sorted(ENGINE_CONFIG_FIELDS) if key in engine}
     if 'proxies' in engine:
-        fields['proxy_digest'] = engine_proxy_digest(engine['proxies'])
+        fields['proxy_digest'] = _engine_route_digest(engine)
     return fields
 
 
@@ -150,6 +158,21 @@ def _validated_store(config, runtime_settings):
     return store
 
 
+def _descriptor_admission(root, manifest, config_digest):
+    """Reuse open_store's validated copy within this read only."""
+    mode = manifest['mode']
+    if manifest.get('config_digest') == config_digest:
+        store = open_store(root, manifest=manifest, mode=mode, readonly=True)
+        if not isinstance(store, Refusal):
+            return store.manifest, store.check_admission()
+        refusal = store
+    else:
+        refusal = Refusal('provenance_error')
+    # No handle on refusal. Authenticate the reported digests independently
+    # without retrying the ledger or opening it on configuration drift.
+    return validate_manifest(manifest, Path(root), mode), refusal
+
+
 def protection_descriptor():
     """Current config/storage diagnostics only; never call an engine or send."""
     from searx import settings  # pylint: disable=import-outside-toplevel
@@ -172,13 +195,8 @@ def protection_descriptor():
         if len(raw) > 128 * 1024:
             return descriptor
         manifest = load_json(raw.decode('utf-8'))
-        manifest = validate_manifest(manifest, Path(config['root']), manifest['mode'])
+        manifest, refusal = _descriptor_admission(config['root'], manifest, descriptor['config_digest'])
         descriptor.update(artifact_digest=manifest['artifact_digest'], registry_digest=manifest['registry_digest'])
-        if descriptor['config_digest'] != manifest['config_digest']:
-            return descriptor
-        # Retain the production acceptance hold; this descriptor is no permit.
-        store = open_store(config['root'], manifest=manifest, mode=manifest['mode'], readonly=True)
-        refusal = store if isinstance(store, Refusal) else store.check_admission()
         descriptor.update(admission='blocked' if refusal else 'available', reason=refusal.reason if refusal else None)
     except (OSError, ValueError, TypeError, KeyError, PackageNotFoundError):
         descriptor.update(enabled=True, admission='blocked', reason='provenance_error')
@@ -216,7 +234,7 @@ def validate_engine_settings(engine_data):
     if approved is None or approved['module'] != engine_data.get('engine') or approved['profile']['live_hold']:
         raise ProtectionError('capability_refused')
     try:
-        proxy_digest = engine_proxy_digest(engine_data['proxies']) if 'proxies' in engine_data else None
+        proxy_digest = _engine_route_digest(engine_data) if 'proxies' in engine_data else None
     except ValueError as exc:
         raise ProtectionError('route_unsupported') from exc
     if (
@@ -319,6 +337,7 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         self.reader = reader
         self.writer = writer
         self.root = root
+        self._handshake_socket = None
 
     def context(self):
         context = _dispatch()
@@ -354,6 +373,13 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         # wait for a peer beyond the shared deadline; abort closes the socket
         # locally, and wait_closed still proves connection_lost before Task done.
         self.writer.transport.abort()
+        if self._handshake_socket is not None:
+            # A failed start_tls may detach StreamReaderProtocol before it
+            # receives connection_lost. Its close waiter can then stay pending
+            # forever. Only accept a confirmed local close of this exact socket.
+            await asyncio.sleep(0)
+            if self._handshake_socket.fileno() == -1:
+                return
         await self.writer.wait_closed()
 
     async def start_tls(
@@ -362,9 +388,11 @@ class GuardedStream(httpcore.AsyncNetworkStream):
         self.context()
         try:
             async with asyncio.timeout(_remaining(timeout)):
+                self._handshake_socket = self.writer.get_extra_info('socket')
                 await self.writer.start_tls(
                     ssl_context, server_hostname=server_hostname, ssl_handshake_timeout=_remaining(timeout)
                 )
+            self._handshake_socket = None
             return self
         except TimeoutError:
             await self.aclose()
