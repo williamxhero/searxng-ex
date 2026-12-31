@@ -272,8 +272,17 @@ class OnlineProcessor(EngineProcessor):
                 raise
 
         def build():
+            # Reject curl-only settings while this is still a build failure.
+            # No send callback has started, so the charged reservation can
+            # finish normally without weakening transport or storage checks.
+            from searx.network.client import DEFAULT_IMPERSONATE, NO_IMPERSONATE  # pylint: disable=import-outside-toplevel
+
             self.engine.request(query, params)
-            if not params['url']:
+            if (
+                not params['url']
+                or params.get('curl_options')
+                or params.get('impersonate') not in (None, DEFAULT_IMPERSONATE, NO_IMPERSONATE)
+            ):
                 raise EngineFailure('request_refused')
             return params
 

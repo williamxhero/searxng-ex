@@ -1214,6 +1214,47 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             'admitted',
         )
 
+    def test_curl_only_options_settle_before_network_and_allow_next_query(self):
+        import sqlite3
+        from flask import Flask
+        from searx.search.models import EngineRef
+        from searx.search.processors import PROCESSORS
+
+        search, root, manifest = self.native_search_fixture()
+        search.search_query.engineref_list = [EngineRef('quark', 'general')]
+        engine = PROCESSORS['quark'].engine
+        request = engine.request
+
+        def unsupported(query, params):
+            built = request(query, params)
+            built.update(extra)
+            return built
+
+        for extra in ({'curl_options': {75: 1}}, {'impersonate': 'not-supported'}):
+            search = type(search)(search.search_query)
+            with (
+                patch.object(engine, 'request', unsupported),
+                Flask('pre-send-options').test_request_context('/search'),
+            ):
+                search.search()
+            (ref,) = search.outbound_protection['engines']
+            self.assertEqual(ref['outcome'], 'request_refused')
+            self.assertEqual((ref['reservations'], ref['connection_attempts'], ref['http_attempts']), (1, 0, 0))
+            self.assertEqual((self.tls_server.accepts, self.tls_server.headers, len(self.client_sockets)), (0, 0, 0))
+            store = self.api.open_store(root, manifest=manifest, mode='synthetic')
+            self.assertIsNone(store.check_admission())
+        with sqlite3.connect(root / 'ledger.sqlite') as db:
+            self.assertEqual(
+                db.execute('SELECT outcome,connection_attempted,http_attempted FROM attempts').fetchall(),
+                [('request_refused', 0, 0)] * 2,
+            )
+
+        next_search = type(search)(search.search_query)
+        with Flask('after-pre-send-refusal').test_request_context('/search'):
+            next_search.search()
+        (ref,) = next_search.outbound_protection['engines']
+        self.assertEqual((ref['outcome'], ref['http_attempts']), ('ok', 1))
+
     def test_native_search_refuses_unvalidated_tls_override_before_connect(self):
         from flask import Flask
         from searx.search.models import EngineRef
