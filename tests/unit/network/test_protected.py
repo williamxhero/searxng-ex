@@ -1663,10 +1663,10 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
                 try:
                     await asyncio.sleep(10)
                 finally:
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.15)
 
         async def exercise():
-            for remaining in (0.25, 0.08):
+            for remaining in (0.25, 0.18, 0.08):
                 context = SimpleNamespace(deadline=time.monotonic() + remaining)
                 with self.assertRaises(EngineFailure):
                     await _protected_request(context, DelayedClose(), 'GET', 'https://example.org/')

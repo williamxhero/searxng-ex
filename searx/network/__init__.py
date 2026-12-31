@@ -108,7 +108,9 @@ async def _protected_request(context, network, method, url, **kwargs):
     remaining = context.deadline - default_timer()
     # A later engine shares the original deadline. A percentage alone can
     # leave only a few milliseconds for TLS cleanup and durable settlement.
-    budget = remaining - min(0.25, max(0.1, remaining * 0.1))
+    # Slow body cancellation can take 150 ms even after a read stops.
+    # Skip the send when there is no time left for safe cleanup.
+    budget = remaining - min(0.25, max(0.2, remaining * 0.1))
     if budget <= 0:
         raise EngineFailure('timeout')
     # Keep the request in the dispatch task so its reservation remains valid.
