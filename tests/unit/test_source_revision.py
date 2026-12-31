@@ -131,6 +131,13 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertNotIn((target, source_revision.WEB_TARGET), reviewed)
         self.assertNotIn((source_revision.IMAGE_TARGET, target), reviewed)
 
+    def test_fynd_extends_only_the_utc_registry(self):
+        target = source_revision.FYND_TARGET
+        reviewed = source_revision.REVIEWED_ADDITIONS
+        self.assertEqual(reviewed[source_revision.CHINASO_UTC_TARGET, target], ("fynd",))
+        self.assertNotIn((target, source_revision.CHINASO_UTC_TARGET), reviewed)
+        self.assertNotIn((source_revision.NEWS_TARGET, target), reviewed)
+
     def test_general_sources_only_extend_the_existing_registry(self):
         target = source_revision.GENERAL_TARGET
         reviewed = source_revision.REVIEWED_ADDITIONS

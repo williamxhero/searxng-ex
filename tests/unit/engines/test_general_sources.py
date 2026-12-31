@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from lxml.html import fromstring
 
-from searx.engines import grokipedia, yahoo
+from searx.engines import fynd, grokipedia, yahoo
 from wag_protection.ledger import CURRENT_DISPATCH
 
 
@@ -48,3 +48,19 @@ class GeneralTests(TestCase):
             'results': [{'slug': 'Test', 'title': 'Test', 'snippet': 'sample'}]
         }))
         self.assertEqual(rows[0].url, 'https://grokipedia.com/page/Test')
+
+    def test_fynd_single_request(self):
+        for level in (0, 1, 2):
+            params = fynd.request('北京 & AI', {'pageno': 2, 'safesearch': level})
+            url = urlsplit(params.pop('url'))
+            self.assertEqual((url.scheme, url.netloc), ('https', 'fynd.bot'))
+            self.assertEqual(parse_qs(url.query), {'search': ['北京 & AI'], 'offset': ['10'], 'safe': [str(min(level, 1))]})
+            self.assertEqual(params, {'pageno': 2, 'safesearch': level})
+        html = (
+            '<div><div class="result-item"></div><div class="result-item">'
+            '<a href="https://example.org/"><div class="title-line">A <b>title</b></div></a>'
+            '<div class="description">Text</div><img class="preview-img" src="/preview"></div></div>'
+        )
+        rows = fynd.response(SimpleNamespace(html=lambda: fromstring(html)))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].title, rows[0].content, rows[0].thumbnail), ('A title', 'Text', 'https://fynd.bot/preview'))
