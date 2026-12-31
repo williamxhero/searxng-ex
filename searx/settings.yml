@@ -298,7 +298,7 @@ engines:
     engine: 360search
     shortcut: 360so
     timeout: 20.0
-    disabled: true
+    disabled: false
 
   - name: 360search videos
     engine: 360search_videos
@@ -587,12 +587,12 @@ engines:
   - name: boardreader
     engine: boardreader
     shortcut: boa
-    disabled: true
+    disabled: false
 
   - name: bpb
     engine: bpb
     shortcut: bpb
-    disabled: true
+    disabled: false
 
   - name: btdigg
     engine: btdigg
@@ -640,8 +640,8 @@ engines:
     shortcut: chinaso
     categories: [news]
     chinaso_news_source: all
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
 
   - name: cl0q
     engine: json_engine
@@ -1275,8 +1275,8 @@ engines:
   - name: grokipedia
     engine: grokipedia
     shortcut: gp
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
 
   - name: material icons
     engine: material_icons
@@ -1343,8 +1343,8 @@ engines:
   - name: ibou
     engine: ibou
     shortcut: ib
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
 
   - name: iconify
     engine: iconify
@@ -1361,7 +1361,7 @@ engines:
   - name: il post
     engine: il_post
     shortcut: pst
-    disabled: true
+    disabled: false
 
   - name: huggingface
     engine: huggingface
@@ -1476,7 +1476,7 @@ engines:
   - name: keenable
     engine: keenable
     shortcut: keen
-    disabled: true
+    disabled: false
 
   - name: kozmonavt
     engine: xpath
@@ -1772,13 +1772,13 @@ engines:
     engine: mwmbl
     # api_url: https://api.mwmbl.org
     shortcut: mwm
-    disabled: true
+    disabled: false
 
   - name: neocities
     engine: neocities
     shortcut: nc
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
 
   - name: niconico
     engine: niconico
@@ -2487,7 +2487,7 @@ engines:
     # (e.g. NDR, WDR, SWR, HR, ...)
     use_source_url: true
     shortcut: ts
-    disabled: true
+    disabled: false
 
   - name: tiger
     engine: tiger
@@ -2657,7 +2657,7 @@ engines:
     categories: general
     search_type: web
     shortcut: yd
-    disabled: true
+    disabled: false
 
   - name: yandex images
     engine: yandex
@@ -2687,12 +2687,12 @@ engines:
   - name: yahoo
     engine: yahoo
     shortcut: yh
-    disabled: true
+    disabled: false
 
   - name: yahoo news
     engine: yahoo_news
     shortcut: yhn
-    inactive: true
+    inactive: false
 
   - name: youtube
     shortcut: yt
@@ -2734,7 +2734,7 @@ engines:
     categories: [general, wikimedia]
     base_url: "https://{language}.wikibooks.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://www.wikibooks.org/
       wikidata_id: Q367
@@ -2757,7 +2757,7 @@ engines:
     categories: [general, wikimedia]
     base_url: "https://{language}.wikiquote.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://www.wikiquote.org/
       wikidata_id: Q369
@@ -2769,7 +2769,7 @@ engines:
     categories: [general, wikimedia]
     base_url: "https://{language}.wikisource.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://www.wikisource.org/
       wikidata_id: Q263
@@ -2780,7 +2780,7 @@ engines:
     categories: [general, science, wikimedia]
     base_url: "https://species.wikimedia.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://species.wikimedia.org/
       wikidata_id: Q13679
@@ -2802,7 +2802,7 @@ engines:
     categories: [general, wikimedia]
     base_url: "https://{language}.wikiversity.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://www.wikiversity.org/
       wikidata_id: Q370
@@ -2814,7 +2814,7 @@ engines:
     categories: [general, wikimedia]
     base_url: "https://{language}.wikivoyage.org/"
     search_type: text
-    disabled: true
+    disabled: false
     about:
       website: https://www.wikivoyage.org/
       wikidata_id: Q373
@@ -2905,7 +2905,7 @@ engines:
   - name: seznam
     shortcut: szn
     engine: seznam
-    disabled: true
+    disabled: false
 
   - name: deepl
     engine: deepl
@@ -2971,7 +2971,7 @@ engines:
     categories: [news]
     engine: naver
     shortcut: nvrn
-    disabled: true
+    disabled: false
 
   - name: naver videos
     naver_category: videos
@@ -3504,8 +3504,8 @@ engines:
   - name: s1search
     engine: s1search_rampjs
     shortcut: s1
-    disabled: true
-    inactive: true
+    disabled: false
+    inactive: false
 
 # Doku engine lets you access to any Doku wiki instance:
 # A public one or a privete/corporate one.
