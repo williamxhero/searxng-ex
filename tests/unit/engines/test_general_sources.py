@@ -64,3 +64,31 @@ class GeneralTests(TestCase):
         rows = fynd.response(SimpleNamespace(html=lambda: fromstring(html)))
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0].title, rows[0].content, rows[0].thumbnail), ('A title', 'Text', 'https://fynd.bot/preview'))
+
+    def test_reloado_skips_unlinked_cards_and_keeps_rank_order(self):
+        from pathlib import Path
+        import yaml
+        from searx.engines import load_engine
+        from searx.network.protected import GuardedResponse
+
+        defaults = Path(__file__).resolve().parents[3] / "searx" / "settings.yml"
+        settings = yaml.safe_load(defaults.read_bytes())
+        cfg = next(row for row in settings['engines'] if row['name'] == 'reloado')
+        self.assertTrue(cfg['disabled'])
+        engine = load_engine(dict(cfg, disabled=False, inactive=False))
+        broken = (
+            '<div class="result-item">Header</div>'
+            '<div class="result-item"><div class="result-title"><a>Missing URL</a></div></div>'
+            '<div class="result-item"><div class="result-title"><a href="  ">Blank</a></div></div>'
+        )
+        card = (
+            '<div class="result-item"><div class="result-title"><a href="https://example.org/{0}">{0}</a></div>'
+            '<div class="result-excerpt">Text</div></div>'
+        )
+        html = broken + card.format('A') + broken + card.format('B')
+        rows = engine.response(GuardedResponse(200, text=html))
+        self.assertEqual(
+            [(row['url'], row['title'], row['content']) for row in rows],
+            [('https://example.org/' + name, name, 'Text') for name in ('A', 'B')],
+        )
+        self.assertEqual(len(engine.response(GuardedResponse(200, text=broken))), 0)

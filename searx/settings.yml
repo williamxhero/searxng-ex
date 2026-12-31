@@ -3041,9 +3041,11 @@ engines:
     engine: xpath
     paging: true
     search_url: https://reloado.com/search?q={query}&page={pageno}
-    results_xpath: //div[contains(@class, 'result-item')]
-    url_xpath: .//div[contains(@class, 'result-title')]/a/@href
-    title_xpath: .//div[contains(@class, 'result-title')]/a
+    results_xpath: >-
+      //div[contains(@class, 'result-item')]
+      [.//div[contains(@class, 'result-title')]/a[normalize-space(@href) and normalize-space(.)]]
+    url_xpath: (.//div[contains(@class, 'result-title')]/a[normalize-space(@href) and normalize-space(.)])[1]/@href
+    title_xpath: (.//div[contains(@class, 'result-title')]/a[normalize-space(@href) and normalize-space(.)])[1]
     content_xpath: .//div[contains(@class, 'result-excerpt')]
     shortcut: rel
     categories: general
