@@ -369,7 +369,10 @@ def validate_registry(registry):
         names.append(name)
         if type(entry['domestic']) is not bool or entry['capability'] != 'online_one_send':
             raise ValueError('invalid capability')
-        if not isinstance(entry['module'], str) or not re.fullmatch('[a-z][a-z0-9_]*', entry['module']):
+        if not isinstance(entry['module'], str) or not (
+            re.fullmatch('[a-z][a-z0-9_]*', entry['module'])
+            or entry['module'] == name == '360search' and entry['domestic'] is True
+        ):
             raise ValueError('invalid module')
         if not hex_value(entry['source_digest'], 64):
             raise ValueError('invalid source digest')

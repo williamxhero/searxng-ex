@@ -725,18 +725,23 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             with self.subTest(route_type=type(invalid).__name__), self.assertRaises(ValueError):
                 engine_proxy_digest(invalid)
 
-    def test_reviewed_direct_route_requires_chinaso_profile(self):
+    def test_reviewed_direct_routes_require_exact_profiles(self):
+        for name, module in (('chinaso news', 'chinaso'), ('360search', '360search')):
+            with self.subTest(name=name):
+                self._check_direct_profile(name, module)
+
+    def _check_direct_profile(self, name, module):
         from searx.network import protected
         from wag_protection import ProtectionError
         from wag_protection.contract import json_digest
 
-        inherited = {'name': 'chinaso news', 'engine': 'chinaso', 'disabled': False}
+        inherited = {'name': name, 'engine': module, 'disabled': False}
         direct = dict(inherited, proxies={})
         self.assertNotEqual(
             protected.resolved_config_digest([inherited], {}), protected.resolved_config_digest([direct], {})
         )
         profile = {'live_hold': False, 'settings': {'disabled': False}}
-        entry = {'engine': 'chinaso news', 'module': 'chinaso', 'profile': profile}
+        entry = {'engine': name, 'module': module, 'profile': profile}
         store = SimpleNamespace(manifest={'registry': [entry]})
         with patch.object(protected, 'get_store', return_value=store):
             with self.assertRaises(ProtectionError):
