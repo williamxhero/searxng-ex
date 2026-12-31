@@ -726,7 +726,7 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
                 engine_proxy_digest(invalid)
 
     def test_reviewed_direct_routes_require_exact_profiles(self):
-        for name, module in (('chinaso news', 'chinaso'), ('360search', '360search')):
+        for name, module in (('chinaso news', 'chinaso'), ('360search', '360search'), ('sina', 'sina')):
             with self.subTest(name=name):
                 self._check_direct_profile(name, module)
 
