@@ -6,8 +6,9 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from searx.result_types import EngineResults
 from searx.utils import extract_text
 
+base_url = "https://fynd.bot"
 about = {
-    "website": "https://fynd.bot",
+    "website": base_url,
     "use_official_api": False,
     "require_api_key": False,
     "results": "HTML",
@@ -24,7 +25,7 @@ def request(query, params):
         "offset": (params["pageno"] - 1) * results_per_page,
         "safe": int(params["safesearch"] != 0),
     }
-    params["url"] = about["website"] + "/?" + urlencode(args)
+    params["url"] = base_url + "/?" + urlencode(args)
     return params
 
 
@@ -35,7 +36,7 @@ def response(resp) -> EngineResults:
         title = extract_text(item.xpath('.//div[contains(@class, "title-line")]'))
         if not href or not title:
             continue
-        url = urljoin(about["website"], href)
+        url = urljoin(base_url, href)
         if urlsplit(url).scheme not in ("http", "https"):
             continue
         preview = item.xpath('string(.//img[contains(@class, "preview-img")]/@src)')
@@ -44,7 +45,7 @@ def response(resp) -> EngineResults:
                 url=url,
                 title=title,
                 content=extract_text(item.xpath('.//div[contains(@class, "description")]')),
-                thumbnail=urljoin(about["website"], preview) if preview else "",
+                thumbnail=urljoin(base_url, preview) if preview else "",
             )
         )
     return results
