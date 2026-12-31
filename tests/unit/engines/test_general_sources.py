@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from lxml.html import fromstring
 
-from searx.engines import fynd, grokipedia, yahoo
+from searx.engines import fynd, grokipedia, startpagina, yahoo
 from wag_protection.ledger import CURRENT_DISPATCH
 
 
@@ -92,3 +92,15 @@ class GeneralTests(TestCase):
             [('https://example.org/' + name, name, 'Text') for name in ('A', 'B')],
         )
         self.assertEqual(len(engine.response(GuardedResponse(200, text=broken))), 0)
+
+    def test_startpagina_web_omits_google_redirects_without_guessing_destinations(self):
+        direct = ['https://example.org/article', 'https://www.google.com/about', 'https://example.net/url?url=x']
+        wrapped = ['https://www.google.com/url?url=opaque', 'https://google.com/url?opi=123&url=opaque']
+
+        def parse(urls):
+            cards = [dict(original_url=url, title='Page', description='Text') for url in urls]
+            response = SimpleNamespace(json=lambda: dict(results=cards, related_searches=[]))
+            return [row.url for row in startpagina.response(response)]
+
+        self.assertEqual(parse(direct[:1] + wrapped + direct[1:]), direct)
+        self.assertEqual(parse(wrapped), [])

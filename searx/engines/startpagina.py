@@ -6,7 +6,7 @@ results from Google.
 """
 
 import typing as t
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 import datetime
 from dateutil import parser
 
@@ -55,6 +55,16 @@ def response(resp: "SXNG_Response") -> EngineResults:
 
     for result in json_resp["results"]:
         if startpagina_categ == "web":
+            # Google can return an opaque token and a truncated display URL.
+            # Neither identifies the destination without another request.
+            try:
+                link = urlsplit(result["original_url"] or "")
+            except ValueError:
+                continue
+            if not link.hostname or link.scheme not in ("https", "http"):
+                continue
+            if link.hostname in ("www.google.com", "google.com") and link.path == "/url":
+                continue
             res.add(
                 res.types.MainResult(
                     url=result["original_url"],
