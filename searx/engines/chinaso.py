@@ -105,24 +105,38 @@ def request(query, params):
     return params
 
 
+def _result_rows(data):
+    """Require explicit success for empty responses and reject upstream errors."""
+    if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+        raise SearxEngineAPIException("Invalid response")
+    status = data.get("status")
+    success = isinstance(status, int) and not isinstance(status, bool) and status == 0
+    if "status" in data and not success:
+        raise SearxEngineAPIException("Invalid status")
+
+    # ChinaSo also uses an empty object with status zero for empty results.
+    payload = data["data"]
+    rows = payload.get("data") if payload else []
+    if not isinstance(rows, list) or (not rows and not success):
+        raise SearxEngineAPIException("Invalid result list")
+    return rows
+
+
 def response(resp):
     try:
         data = resp.json()
     except Exception as e:
         raise SearxEngineAPIException(f"Invalid response: {e}") from e
 
-    # Upstream returns {'status': 0, 'msg': 'empty result', 'data': {}} when there
-    # are no results; this is a valid empty result rather than an API error.
-    if not isinstance(data, dict) or "data" not in data:
-        raise SearxEngineAPIException("Invalid response")
-    if not data["data"]:
-        return []
-
     results = []
-    if not data.get("data", {}).get("data"):
-        raise SearxEngineAPIException("Invalid response")
-
-    for entry in data["data"]["data"]:
+    for entry in _result_rows(data):
+        if not isinstance(entry, dict) or any(
+            not isinstance(entry.get(key), str) or not entry[key].strip() for key in ("title", "url")
+        ):
+            raise SearxEngineAPIException("Invalid article")
+        snippet = entry.get("snippet")
+        if snippet is not None and not isinstance(snippet, str):
+            raise SearxEngineAPIException("Invalid snippet")
         published_date = None
         # The API supplies Unix seconds. A naive local datetime loses the
         # instant when the JSON encoder serializes it on a different host.
@@ -141,7 +155,7 @@ def response(resp):
             {
                 'title': html_to_text(entry["title"]),
                 'url': entry["url"],
-                'content': html_to_text(entry["snippet"]),
+                'content': html_to_text(snippet or ""),
                 'publishedDate': published_date,
             }
         )
