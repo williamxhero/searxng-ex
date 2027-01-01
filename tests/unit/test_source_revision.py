@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Check source review before maintenance."""
 
 import copy
@@ -49,8 +51,13 @@ def refresh(doc):
 
 def add_fixture_engine(doc, name="zzimage"):
     entry = {
-        "engine": name, "domestic": False, "module": name, "capability": "online_one_send",
-        "source_digest": "3" * 64, "profile": {"live_hold": False, "settings": {}}, "aliases": [name],
+        "engine": name,
+        "domestic": False,
+        "module": name,
+        "capability": "online_one_send",
+        "source_digest": "3" * 64,
+        "profile": {"live_hold": False, "settings": {}},
+        "aliases": [name],
     }
     doc["config_digest"] = "c" * 64
     doc["registry"].append(entry)
@@ -118,9 +125,18 @@ class SourceRevisionTest(unittest.TestCase):
     def test_additional_web_engines_have_only_one_directional_transition(self):
         previous, target = source_revision.IMAGE_TARGET, source_revision.WEB_TARGET
         reviewed = source_revision.REVIEWED_ADDITIONS
-        self.assertEqual(reviewed[previous, target], (
-            "google news", "keenable", "mwmbl", "naver news", "s1search", "seznam", "yahoo news",
-        ))
+        self.assertEqual(
+            reviewed[previous, target],
+            (
+                "google news",
+                "keenable",
+                "mwmbl",
+                "naver news",
+                "s1search",
+                "seznam",
+                "yahoo news",
+            ),
+        )
         self.assertNotIn((target, previous), reviewed)
         self.assertNotIn((source_revision.CHINASO_ROUTE[1], target), reviewed)
 
@@ -159,10 +175,14 @@ class SourceRevisionTest(unittest.TestCase):
         row["source_digest"] = "4" * 64
         new["files"]["searx/engines/" + row["module"] + ".py"] = row["source_digest"]
         refresh(new)
-        with patch.object(source_revision, "GENERAL_TARGET", (old["registry_digest"], old["config_digest"])), \
-                patch.object(source_revision, "NEWS_TARGET", (new["registry_digest"], new["config_digest"])):
+        with (
+            patch.object(source_revision, "GENERAL_TARGET", (old["registry_digest"], old["config_digest"])),
+            patch.object(source_revision, "NEWS_TARGET", (new["registry_digest"], new["config_digest"])),
+        ):
             for left, right in ((old, new), (new, old)):
-                changes = compare_sources(left, right, prior_digest=json_digest(left), replacement_digest=json_digest(right))
+                changes = compare_sources(
+                    left, right, prior_digest=json_digest(left), replacement_digest=json_digest(right)
+                )
                 self.assertEqual(len(changes), 1)
             old["config_digest"] = new["config_digest"] = "b" * 64
             refresh(old)
@@ -199,20 +219,24 @@ class SourceRevisionTest(unittest.TestCase):
         with patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
             self.assertEqual(compare_sources(*args, **pins), (("zzimage", None, "3" * 64),))
             with self.assertRaises(ProtectionError):
-                compare_sources(target, self.old, prior_digest=json_digest(target),
-                                replacement_digest=json_digest(self.old))
+                compare_sources(
+                    target, self.old, prior_digest=json_digest(target), replacement_digest=json_digest(self.old)
+                )
             drift = copy.deepcopy(target)
             drift["config_digest"] = self.old["config_digest"]
             refresh(drift)
             with self.assertRaises(ProtectionError):
-                compare_sources(self.old, drift, prior_digest=json_digest(self.old), replacement_digest=json_digest(drift))
+                compare_sources(
+                    self.old, drift, prior_digest=json_digest(self.old), replacement_digest=json_digest(drift)
+                )
             changed = copy.deepcopy(args)
             for doc in changed:
                 doc["config_digest"] = "e" * 64
                 refresh(doc)
             with self.assertRaises(ProtectionError):
-                compare_sources(*changed, prior_digest=json_digest(changed[0]),
-                                replacement_digest=json_digest(changed[1]))
+                compare_sources(
+                    *changed, prior_digest=json_digest(changed[0]), replacement_digest=json_digest(changed[1])
+                )
 
     def test_rehashed_changes(self):
         for change in (
@@ -309,12 +333,20 @@ class RevisionTransactionTest(unittest.TestCase):
         pair = tuple((d["registry_digest"], d["config_digest"]) for d in (self.old, target))
         with patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
             source_revision._record_revision(
-                self.database, self.old, target, prior_digest=json_digest(self.old),
-                replacement_digest=json_digest(target), authorization="add-image",
+                self.database,
+                self.old,
+                target,
+                prior_digest=json_digest(self.old),
+                replacement_digest=json_digest(target),
+                authorization="add-image",
                 clock={"wall": 10, "mono": 11, "boot": "fixture"},
             )
         self.assertEqual(
-            tuple(self.database.execute("SELECT engine,source_digest FROM engine_identities WHERE engine='zzimage'").fetchone()),
+            tuple(
+                self.database.execute(
+                    "SELECT engine,source_digest FROM engine_identities WHERE engine='zzimage'"
+                ).fetchone()
+            ),
             ("zzimage", "3" * 64),
         )
         self.assertEqual(
@@ -347,8 +379,12 @@ class RevisionTransactionTest(unittest.TestCase):
         with patch.object(source_revision, "REVIEWED_ADDITIONS", {pair: ("zzimage",)}):
             with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
                 source_revision._record_revision(
-                    self.database, self.old, target, prior_digest=json_digest(self.old),
-                    replacement_digest=json_digest(target), authorization="add-image-failed",
+                    self.database,
+                    self.old,
+                    target,
+                    prior_digest=json_digest(self.old),
+                    replacement_digest=json_digest(target),
+                    authorization="add-image-failed",
                     clock={"wall": 10, "mono": 11, "boot": "fixture"},
                 )
         self.assertTrue(self.database.in_transaction)

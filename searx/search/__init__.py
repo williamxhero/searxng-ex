@@ -219,9 +219,7 @@ class Search:
                 'deadline_exceeded': False,
             }
 
-    def _search_protected(self, store, requests, processors):
-        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
-
+    def _prepare_protected(self, store, requests, processors):
         refs = []
         ready = []
         for engineref, ref in self._protected_refs(store):
@@ -248,6 +246,12 @@ class Search:
                 continue
             ready.append((engineref, ref, processor, params))
 
+        return refs, ready
+
+    def _search_protected(self, store, requests, processors):
+        from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
+
+        refs, ready = self._prepare_protected(store, requests, processors)
         for index, (engineref, ref, processor, params) in enumerate(ready):
             if processor.suspended_status.is_suspended:
                 ref.update(reason='cooldown')

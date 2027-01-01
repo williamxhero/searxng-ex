@@ -282,8 +282,15 @@ class StoreTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         with sqlite3.connect(self.root / 'ledger.sqlite') as db:
             db.execute(
                 "INSERT INTO recoveries VALUES (1,?,?,?,?,?,?,?)",
-                ('existing-recovery', json.dumps(self.now), '["unfinished_attempt"]', self.boot,
-                 self.now['wall'], self.now['mono'], 'stale_poison'),
+                (
+                    'existing-recovery',
+                    json.dumps(self.now),
+                    '["unfinished_attempt"]',
+                    self.boot,
+                    self.now['wall'],
+                    self.now['mono'],
+                    'stale_poison',
+                ),
             )
         self.assertNotIsInstance(self.open(), self.api.Refusal)
         with sqlite3.connect(self.root / 'ledger.sqlite') as db:

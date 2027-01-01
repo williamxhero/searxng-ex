@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Verify single-send Google News request construction without network access."""
 
 from unittest import TestCase
@@ -12,6 +14,8 @@ from wag_protection.ledger import CURRENT_DISPATCH
 
 
 class GoogleNewsGuardTest(TestCase):
+    """Check transport options for guarded requests."""
+
     @patch.object(google_news, 'traits', object(), create=True)
     @patch('searx.engines.google.get_google_info', return_value={'params': {}})
     def test_only_guarded_requests_use_http_one_close(self, _info):

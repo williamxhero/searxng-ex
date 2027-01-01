@@ -36,6 +36,8 @@ def request(query, params):
 
 def _publication(row):
     epoch = row.get("ctime")
+    # JSON booleans must never count as integers.
+    # pylint: disable-next=unidiomatic-typecheck
     if type(epoch) is not int or not 0 < epoch < 10**10:
         return None
     instant = datetime.fromtimestamp(epoch, timezone.utc)
@@ -65,6 +67,8 @@ def _link(value):
 
 def response(resp):
     payload = resp.json()
+    # JSON booleans must never count as integers.
+    # pylint: disable-next=unidiomatic-typecheck
     if not isinstance(payload, dict) or type(payload.get("code")) is not int or payload["code"] != 0:
         raise SearxEngineAPIException("Sina news API error")
     data = payload.get("data")

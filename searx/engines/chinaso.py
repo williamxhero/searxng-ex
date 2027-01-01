@@ -127,6 +127,8 @@ def response(resp):
         # The API supplies Unix seconds. A naive local datetime loses the
         # instant when the JSON encoder serializes it on a different host.
         stamp = entry.get("timestamp")
+        # JSON booleans must never count as integers.
+        # pylint: disable-next=unidiomatic-typecheck
         if type(stamp) is int or (isinstance(stamp, str) and stamp.isascii() and stamp.isdecimal()):
             try:
                 seconds = int(stamp)

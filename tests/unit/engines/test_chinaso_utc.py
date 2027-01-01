@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Preserve Unix seconds through ChinaSo response parsing and JSON output."""
 
 import json
@@ -13,13 +15,15 @@ from searx.webutils import JSONEncoder
 
 def parse_stamp(value):
     response = Mock()
-    entry = dict(title='News', url='https://example.org/news', snippet='Story', timestamp=value)
+    entry = {'title': 'News', 'url': 'https://example.org/news', 'snippet': 'Story', 'timestamp': value}
     response.json.return_value = {'data': {'data': [entry]}}
-    row, = chinaso.response(response)
+    (row,) = chinaso.response(response)
     return json.loads(json.dumps(row, cls=JSONEncoder))['publishedDate']
 
 
 class ChinaSoTest(TestCase):
+    """Check publication times across host zones."""
+
     def test_utc_in_every_host_zone(self):
         self.addCleanup(time.tzset)
         for zone in ('UTC0', 'CST-8', 'EST5'):
