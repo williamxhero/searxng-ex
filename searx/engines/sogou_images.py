@@ -31,25 +31,40 @@ def request(query, params):
     return params
 
 
+def _url(value):
+    return isinstance(value, str) and re.fullmatch(r"https?://[^\s/\\?#]+/[^\s\\]*", value)
+
+
 def response(resp):
-    results = []
-    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*({.*?});', resp.text, re.S)
+    match = re.search(r'window\.__INITIAL_STATE__\s*=\s*', resp.text)
     if not match:
-        return results
+        raise ValueError("Missing Sogou image state")
 
-    data = json.loads(match.group(1))
-    if "searchList" in data and "searchList" in data["searchList"]:
-        for item in data["searchList"]["searchList"]:
-            results.append(
-                {
-                    "template": "images.html",
-                    "url": item.get("url", ""),
-                    "thumbnail_src": item.get("picUrl", ""),
-                    "img_src": item.get("picUrl", ""),
-                    "content": item.get("content_major", ""),
-                    "title": item.get("title", ""),
-                    "source": item.get("ch_site_name", ""),
-                }
-            )
+    # The next token can be </script> without a semicolon. Decode exactly
+    # one JSON value, including any literal }; inside a title.
+    state, _ = json.JSONDecoder().raw_decode(resp.text, match.end())
+    items = state["searchList"]["searchList"]
+    if not isinstance(items, list):
+        raise ValueError("Invalid Sogou image list")
 
+    results = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        page = item.get("url")
+        image = next((item[k] for k in ("oriPicUrl", "picUrl") if _url(item.get(k))), None)
+        if not image or not _url(page) or page == image:
+            continue
+        thumb = next((item[k] for k in ("thumbUrl", "picUrl") if _url(item.get(k))), "")
+        results.append(
+            {
+                "template": "images.html",
+                "url": page,
+                "thumbnail_src": thumb,
+                "img_src": image,
+                "content": item.get("content_major") or "",
+                "title": item.get("title") or item.get("content_major") or "",
+                "source": item.get("ch_site_name") or "",
+            }
+        )
     return results
