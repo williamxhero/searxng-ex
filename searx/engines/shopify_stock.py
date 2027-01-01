@@ -4,7 +4,7 @@ Shopify.
 """
 
 import typing as t
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from searx.result_types import EngineResults
 from searx.utils import eval_xpath, eval_xpath_list, extract_text
@@ -36,8 +36,8 @@ def request(query: str, params: "OnlineParams") -> None:
 
 def _get_download_url(url: str) -> str:
     """Get the link to the full quality image."""
-    query_start = url.find("?")
-    return url[:query_start] + "/download?quality=premium"
+    page = urlsplit(url)
+    return page._replace(path=page.path.rstrip("/") + "/download", query="quality=premium", fragment="").geturl()
 
 
 def response(resp: "SXNG_Response"):
