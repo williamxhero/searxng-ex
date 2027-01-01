@@ -6,7 +6,8 @@ from datetime import datetime
 from urllib.parse import urlencode
 from lxml import html
 
-from searx.exceptions import SearxEngineCaptchaException
+from searx.exceptions import SearxEngineResponseException
+from searx.network.raise_for_httperror import raise_for_sogou_redirect
 from searx.utils import extract_text
 
 # Metadata
@@ -51,12 +52,9 @@ def request(query, params):
 
 
 def response(resp):
-    if (
-        resp.status_code == 302
-        and resp.next_request is not None
-        and str(resp.next_request.url).startswith("http://www.sogou.com/antispider")
-    ):
-        raise SearxEngineCaptchaException()
+    if 300 <= resp.status_code < 400:
+        raise_for_sogou_redirect(resp.headers.get("location", ""))
+        raise SearxEngineResponseException("Unexpected Sogou redirect")
 
     dom = resp.html()
     results = []
