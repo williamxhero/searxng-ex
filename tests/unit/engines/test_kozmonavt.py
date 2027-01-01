@@ -12,6 +12,8 @@ from searx.network.protected import GuardedResponse
 
 
 class TestKozmonavt(unittest.TestCase):
+    """Verify site titles and hostname fallback."""
+
     def test_titles(self):
         settings = yaml.safe_load(Path(searx.__file__).with_name("settings.yml").read_bytes())
         cfg = next(row for row in settings['engines'] if row['name'] == 'kozmonavt')

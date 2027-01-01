@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Check source review before maintenance."""
 
 import copy

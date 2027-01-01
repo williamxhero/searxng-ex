@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Offline Sina news fixtures."""
 
 from datetime import datetime, timezone
@@ -11,6 +13,8 @@ from searx.network.protected import GuardedResponse
 
 
 class SinaTests(TestCase):
+    """Check article metadata and upstream errors."""
+
     def test_search_modes(self):
         for window, value in [(None, None), ("day", "d"), ("week", "w"), ("month", "m"), ("year", "y")]:
             params = sina.request("新闻 + AI", {"pageno": 2, "time_range": window})
@@ -23,20 +27,22 @@ class SinaTests(TestCase):
             self.assertEqual(args.get("time"), [value] if window else None)
 
     def test_dates_and_links(self):
-        row = dict(
-            title="<font>新闻</font>",
-            url="https://example.org/item",
-            intro="<b>Text</b>",
-            thumb="https://example.org/image.jpg",
-            ctime=1798715516,
-            time="2026-12-31 19:11:56",
-        )
+        row = {
+            "title": "<font>新闻</font>",
+            "url": "https://example.org/item",
+            "intro": "<b>Text</b>",
+            "thumb": "https://example.org/image.jpg",
+            "ctime": 1798715516,
+            "time": "2026-12-31 19:11:56",
+        }
 
         def parse(**changes):
             data = {"list": [None, dict(row, url="javascript:alert(1)"), dict(row, **changes)]}
-            return sina.response(GuardedResponse(200, json=dict(code=0, data=data)))
+            return sina.response(GuardedResponse(200, json={"code": 0, "data": data}))
 
-        (item,) = parse()
+        items = parse()
+        self.assertEqual(len(items), 1)
+        item = items[0]
         self.assertEqual(item["publishedDate"], datetime(2026, 12, 31, 11, 11, 56, tzinfo=timezone.utc))
         self.assertEqual((item["title"], item["content"], item["thumbnail"]), ("新闻", "Text", row["thumb"]))
         recent = parse(time="7小时前", dataTime="7小时前")[0]

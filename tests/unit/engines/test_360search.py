@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Preserve descriptive test IDs for targeted runs.
+# pylint: disable=invalid-name
 """Offline checks for 360 Search under the single-send contract."""
 
 from importlib import import_module
@@ -16,6 +18,8 @@ engine = import_module('searx.engines.360search')
 
 
 class SingleSendTest(TestCase):
+    """Check single dispatch and registry identity."""
+
     def test_protected_query_has_no_cookie_preflight(self):
         token = CURRENT_DISPATCH.set(object())
         try:
@@ -46,16 +50,16 @@ class SingleSendTest(TestCase):
         self.assertEqual(engine.response(SimpleNamespace(text='')), [])
 
     def test_digit_prefix_exception_is_bound_to_one_domestic_engine(self):
-        row = dict(
-            engine='360search',
-            module='360search',
-            aliases=['360search'],
-            domestic=True,
-            capability='online_one_send',
-            source_digest='a' * 64,
-            profile={'live_hold': False},
-        )
+        row = {
+            'engine': '360search',
+            'module': '360search',
+            'aliases': ['360search'],
+            'domestic': True,
+            'capability': 'online_one_send',
+            'source_digest': 'a' * 64,
+            'profile': {'live_hold': False},
+        }
         self.assertEqual(validate_registry([row]), [row])
-        for change in (dict(domestic=False), dict(module='360other'), dict(engine='other', aliases=['other'])):
+        for change in ({'domestic': False}, {'module': '360other'}, {'engine': 'other', 'aliases': ['other']}):
             with self.assertRaises(ValueError):
                 validate_registry([{**row, **change}])

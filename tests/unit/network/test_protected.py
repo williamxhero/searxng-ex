@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Match the repository test convention without renaming externally selected test IDs.
-# pylint: disable=missing-class-docstring,invalid-name
+# pylint: disable=missing-class-docstring,invalid-name,too-many-lines
 # Lazy imports keep native settings/network side effects inside prepared fixtures.
 # pylint: disable=import-outside-toplevel
 """Real native transport/parser components, on explicit synthetic loopback state."""
@@ -1702,8 +1702,8 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
 
         calls = []
 
-        class DelayedClose:
-            async def request(self, method, url):
+        class DelayedClose:  # pylint: disable=too-few-public-methods
+            async def request(self, method, _url):
                 calls.append(method)
                 try:
                     await asyncio.sleep(10)
@@ -1727,14 +1727,14 @@ print(json.dumps({'reason': getattr(result, 'reason', None), 'calls': calls}))
 
         stopped = threading.Event()
 
-        class SlowNetwork:
-            async def request(self, method, url):
+        class SlowNetwork:  # pylint: disable=too-few-public-methods
+            async def request(self, _method, _url):
                 try:
                     await asyncio.sleep(10)
                 finally:
                     stopped.set()
 
-        def send(context, request):
+        def send(context, _request):
             return context.run_async(
                 lambda: _protected_request(context, SlowNetwork(), 'GET', 'https://example.org/'), get_loop()
             )
