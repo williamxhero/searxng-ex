@@ -34,3 +34,28 @@ class TestKozmonavt(unittest.TestCase):
         self.assertEqual([row['title'] for row in rows], ['北京大学', 'example.org', 'example.net'])
         self.assertEqual(rows[0]['url'], 'https://www.pku.edu.cn/')
         self.assertEqual(rows[0]['content'], 'Text')
+
+    def test_fixed_request_and_links(self):
+        settings = yaml.safe_load(Path(searx.__file__).with_name("settings.yml").read_bytes())
+        cfg = next(row for row in settings["engines"] if row["name"] == "kozmonavt")
+        self.assertTrue(cfg["inactive"] and cfg["disabled"])
+        engine = load_engine(dict(cfg, disabled=False, inactive=False))
+        params = {"method": "GET", "headers": {}, "cookies": {}}
+        engine.request("a & b", params)
+        self.assertEqual(
+            params, {"method": "GET", "headers": {}, "cookies": {}, "url": "https://kozmonavt.su/s?q=a+%26+b"}
+        )
+        cards = "".join(
+            f'<section><a href="/v?q={value}">Site</a></section>'
+            for value in (
+                "",
+                "example.org&amp;q=other.org",
+                "bad%40example.org",
+                "[",
+                "bad%0Asite.org",
+                "https://example.org",
+                "example.org%2Fnews%3Fx%3D1%26y%3D2",
+            )
+        )
+        rows = engine.response(GuardedResponse(200, text=f'<div class="list">{cards}</div>'))
+        self.assertEqual([row["url"] for row in rows], ["https://example.org/news?x=1&y=2"])

@@ -147,6 +147,13 @@ class SourceRevisionTest(unittest.TestCase):
         self.assertNotIn((target, source_revision.WEB_TARGET), reviewed)
         self.assertNotIn((source_revision.IMAGE_TARGET, target), reviewed)
 
+    def test_kozmonavt_extends_only_the_sina_registry(self):
+        target = source_revision.KOZMONAVT_TARGET
+        reviewed = source_revision.REVIEWED_ADDITIONS
+        self.assertEqual(reviewed[source_revision.SINA_TARGET, target], ("kozmonavt",))
+        self.assertNotIn((target, source_revision.SINA_TARGET), reviewed)
+        self.assertNotIn((source_revision.FYND_TARGET, target), reviewed)
+
     def test_sina_extends_only_the_fynd_registry(self):
         target = source_revision.SINA_TARGET
         reviewed = source_revision.REVIEWED_ADDITIONS
