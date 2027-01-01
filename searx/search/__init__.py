@@ -261,9 +261,11 @@ class Search:
             # Use an absolute offset so earlier work never extends the search.
             limit = min(self.actual_timeout, 3.0)
             later = len(ready) - index - 1
-            if later:
+            if len(ready) > 1:
+                # Leave up to 200 ms between the worker deadline and the
+                # outer join for durable completion and observer publication.
                 available = max(0.0, self.start_time + limit - default_timer())
-                limit -= available * min(0.5, later * 0.25)
+                limit -= max(min(0.2, available * 0.2), available * min(0.5, later * 0.25))
             outcome, observer = self._run_protected_request(store, processor, params, limit)
             if observer is None:
                 ref.update(reason='cancelled')

@@ -110,11 +110,7 @@ async def _protected_request(context, network, method, url, **kwargs):
     # leave only a few milliseconds for TLS cleanup and durable settlement.
     # Slow body cancellation can take 150 ms even after a read stops.
     # Skip the send when there is no time left for safe cleanup.
-    # For longer windows allow cancellation, worker wakeup and the ledger
-    # transaction to finish before the caller snapshots the outcome.
-    # Keep the existing floor for short windows and never extend a deadline.
-    cleanup = min(0.4, max(0.2, remaining * 0.5))
-    budget = remaining - cleanup
+    budget = remaining - min(0.25, max(0.2, remaining * 0.1))
     if budget <= 0:
         raise EngineFailure('timeout')
     # Keep the request in the dispatch task so its reservation remains valid.
