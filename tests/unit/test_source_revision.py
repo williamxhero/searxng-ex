@@ -98,6 +98,30 @@ class SourceRevisionTest(unittest.TestCase):
                 replacement_digest=json_digest(old if reverse else new),
             )
 
+    def test_chinaso_parser_revision(self):
+        old, _ = route_pair()
+        new = copy.deepcopy(old)
+        new["registry"][0]["source_digest"] = new["files"]["searx/engines/chinaso.py"] = "2" * 64
+        refresh(new)
+
+        def verify(before, after):
+            return compare_sources(
+                before, after, prior_digest=json_digest(before), replacement_digest=json_digest(after)
+            )
+
+        baseline = (old["registry_digest"], old["config_digest"])
+        target = (new["registry_digest"], new["config_digest"])
+        with patch.object(source_revision, "PHOTO_TARGET", baseline), patch.object(
+            source_revision, "CHINASO_PARSER_TARGET", target
+        ):
+            self.assertEqual(verify(old, new), (("chinaso news", "1" * 64, "2" * 64),))
+            self.assertEqual(verify(new, old), (("chinaso news", "2" * 64, "1" * 64),))
+            with self.assertRaises(ProtectionError):
+                verify(old, dict(new, config_digest="c" * 64))
+            new["registry"][0]["profile"]["live_hold"] = True
+            with self.assertRaises(ProtectionError):
+                verify(old, refresh(new))
+
     def test_chinaso_pair_preserves(self):
         old, new = route_pair()
 

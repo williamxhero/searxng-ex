@@ -61,6 +61,10 @@ PHOTO_TARGET = (
     "93b7a41e24f83aafdabee08aa959cf0533c462eeddffb08dac294062a45a1436",
     "21cbed0c08e6944d8ea0b63f080112e47f55357e5259fa7b371dc0c4c545233a",
 )
+CHINASO_PARSER_TARGET = (
+    "e7801f06002f791f6992b617fd51761753277474ff1cbff3b82668120aa2b79b",
+    PHOTO_TARGET[1],
+)
 REVIEWED_ADDITIONS = {
     (KOZMONAVT_TARGET, PHOTO_TARGET): ("500px",),
     (SINA_TARGET, KOZMONAVT_TARGET): ("kozmonavt",),
@@ -98,6 +102,7 @@ def compare_sources(old, new, *, prior_digest, replacement_digest):
         pair = tuple((doc["registry_digest"], doc["config_digest"]) for doc in (old, new))
         route = pair in (CHINASO_ROUTE, CHINASO_ROUTE[::-1])
         news_revision = pair in (
+            (PHOTO_TARGET, CHINASO_PARSER_TARGET), (CHINASO_PARSER_TARGET, PHOTO_TARGET),
             (GENERAL_TARGET, NEWS_TARGET), (NEWS_TARGET, GENERAL_TARGET),
             (NEWS_TARGET, CHINASO_UTC_TARGET), (CHINASO_UTC_TARGET, NEWS_TARGET),
         )
