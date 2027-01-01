@@ -101,8 +101,14 @@ def _engine_route_digest(engine):
     return engine_proxy_digest(engine['proxies'])
 
 
+def _engine_fields(engine):
+    if engine.get('name') == engine.get('engine') == 'yacy' and engine.get('search_type') == 'text':
+        return ENGINE_CONFIG_FIELDS | {'base_url', 'search_mode'}
+    return ENGINE_CONFIG_FIELDS
+
+
 def _engine_projection(engine):
-    fields = {key: engine[key] for key in sorted(ENGINE_CONFIG_FIELDS) if key in engine}
+    fields = {key: engine[key] for key in sorted(_engine_fields(engine)) if key in engine}
     if 'proxies' in engine:
         fields['proxy_digest'] = _engine_route_digest(engine)
     return fields
@@ -244,7 +250,7 @@ def validate_engine_settings(engine_data):
     except ValueError as exc:
         raise ProtectionError('route_unsupported') from exc
     if (
-        set(engine_data) - ENGINE_CONFIG_FIELDS - {'proxies'}
+        set(engine_data) - _engine_fields(engine_data) - {'proxies'}
         or approved['profile'].get('proxy_digest') != proxy_digest
         or {key: value for key, value in engine_data.items() if key not in ('name', 'engine', 'proxies')}
         != approved['profile'].get('settings')
