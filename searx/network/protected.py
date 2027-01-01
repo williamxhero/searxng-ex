@@ -36,6 +36,7 @@ ENGINE_CONFIG_FIELDS = frozenset(
         'chinaso_news_source',
         'naver_category',
         'wc_search_type',
+        'startpagina_categ',
         'search_type',
     )
 )

@@ -793,6 +793,25 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
                     protected.validate_engine_settings(changed)
         self.assertEqual(self.client_sockets, [])
 
+    def test_startpagina_web_cannot_switch_to_another_vertical(self):
+        from searx.network import protected
+        from wag_protection import ProtectionError
+
+        settings = dict(startpagina_categ='web', categories=['general'])
+        entry = dict(engine='startpagina', module='startpagina', profile=dict(live_hold=False, settings=settings))
+        engine = dict(settings, name='startpagina', engine='startpagina')
+        store = SimpleNamespace(manifest={'registry': [entry]})
+        with patch.object(protected, 'get_store', return_value=store):
+            self.assertIs(protected.validate_engine_settings(engine), entry)
+            for mode in ('news', 'images', 'videos'):
+                changed = dict(engine, startpagina_categ=mode)
+                self.assertNotEqual(
+                    protected.resolved_config_digest([engine], {}), protected.resolved_config_digest([changed], {})
+                )
+                with self.assertRaises(ProtectionError):
+                    protected.validate_engine_settings(changed)
+        self.assertEqual(self.client_sockets, [])
+
     def test_yacy_endpoint_and_mode_are_bound_only_for_text(self):
         from searx.network import protected
         from wag_protection import ProtectionError
