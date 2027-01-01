@@ -83,6 +83,7 @@ class CountedServer(ThreadingHTTPServer):
         self.responses = {}
         self.tunnel_port = None
         self.request_entered = threading.Event()
+        self.drop_response = False
         self.body_release = threading.Event()
         self.body_release.set()
 
@@ -102,7 +103,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.headers += 1
         self.server.request_entered.set()
-        if not self.server.body_release.wait(10):
+        if not self.server.body_release.wait(10) or self.server.drop_response:
             return
         host = self.headers.get('Host', '').split(':')[0]
         content = {'www.bing.com': BING_RESULT, 'www.chinaso.com': CHINASO_RESULT, 'yandex.com': YANDEX_RESULT}.get(
@@ -1309,6 +1310,8 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         from flask import Flask
 
         search, root, _ = self.native_search_fixture()
+        # Both clients will have closed their sockets when the handlers resume.
+        self.tls_server.drop_response = True
         self.tls_server.body_release.clear()
         try:
             with Flask('serial-timeout').test_request_context('/search'):
