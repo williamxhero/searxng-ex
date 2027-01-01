@@ -34,7 +34,7 @@ from .client import (
     NO_IMPERSONATE,
     CurlAsyncClient,
 )
-from .raise_for_httperror import raise_for_httperror
+from .raise_for_httperror import raise_for_httperror, raise_for_sogou_redirect
 
 logger = logger.getChild('network')
 DEFAULT_NAME = '__DEFAULT__'
@@ -456,6 +456,9 @@ class Network:
         except httpx.TimeoutException:
             raise EngineFailure('timeout') from None
         if 300 <= response.status_code < 400:
+            # Protected redirects never reach the engine parser.
+            if httpx.URL(url).host == 'www.sogou.com':
+                raise_for_sogou_redirect(response.headers.get('location', ''))
             raise EngineFailure('redirect_refused')
         response.ok = not response.is_error
         if do_raise:

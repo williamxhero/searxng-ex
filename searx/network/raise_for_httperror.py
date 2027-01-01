@@ -2,6 +2,7 @@
 """Raise exception for an HTTP response is an error."""
 
 import typing as t
+from urllib.parse import urljoin, urlsplit
 from searx.exceptions import (
     SearxEngineCaptchaException,
     SearxEngineTooManyRequestsException,
@@ -11,6 +12,22 @@ from searx import get_setting
 
 if t.TYPE_CHECKING:
     from searx.extended_types import SXNG_Response
+
+
+def raise_for_sogou_redirect(location: str) -> None:
+    """Recognize a Sogou verification redirect without requesting its target."""
+    if not location:
+        return
+    try:
+        target = urlsplit(urljoin("https://www.sogou.com/", location))
+        host = target.hostname or ""
+    except ValueError:
+        return
+    if target.scheme not in ("http", "https") or not host.endswith(".sogou.com"):
+        return
+    paths = target.path.lower().split("/")
+    if host == "captcha.sogou.com" or any(part.split(".", 1)[0] in ("antispider", "captcha") for part in paths):
+        raise SearxEngineCaptchaException()
 
 
 def is_cloudflare_challenge(resp: "SXNG_Response"):
