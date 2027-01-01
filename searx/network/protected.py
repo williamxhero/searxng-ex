@@ -96,6 +96,7 @@ def _engine_route_digest(engine):
         ('chinaso news', 'chinaso'),
         ('360search', '360search'),
         ('sina', 'sina'),
+        ('sogou images', 'sogou_images'),
     ) and engine['proxies'] == {}:
         return json_digest({})
     return engine_proxy_digest(engine['proxies'])
