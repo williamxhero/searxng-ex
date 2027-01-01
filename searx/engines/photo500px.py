@@ -43,7 +43,11 @@ def response(resp):
     for edge in payload["data"]["searchResource"]["edges"]:
         node = edge.get("node") or {}
         photo = node.get("id")
-        if node.get("isNsfw") is not False or not isinstance(photo, str) or not re.fullmatch(r"[\w-]+", photo, re.ASCII):
+        if (
+            node.get("isNsfw") is not False
+            or not isinstance(photo, str)
+            or not re.fullmatch(r"[\w-]+", photo, re.ASCII)
+        ):
             continue
         urls = node.get("urls") or {}
         thumb = urls.get("size_600")

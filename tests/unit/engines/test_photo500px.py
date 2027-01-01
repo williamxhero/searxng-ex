@@ -9,12 +9,14 @@ from wag_protection import source_revision
 
 
 class TestPhotos(unittest.TestCase):
+    """Check the protected adapter and registry pair."""
+
     def test_forward_only(self):
         pairs = source_revision.REVIEWED_ADDITIONS
         target = source_revision.PHOTO_TARGET
-        self.assertEqual([(a, v) for (a, b), v in pairs.items() if b == target], [
-            (source_revision.KOZMONAVT_TARGET, ("500px",))
-        ])
+        self.assertEqual(
+            [(a, v) for (a, b), v in pairs.items() if b == target], [(source_revision.KOZMONAVT_TARGET, ("500px",))]
+        )
         self.assertNotIn((target, source_revision.KOZMONAVT_TARGET), pairs)
 
     def test_keyword_is_data(self):
@@ -31,7 +33,10 @@ class TestPhotos(unittest.TestCase):
         urls = {"size_4k": None, "size_2048": base + "4", "size_600": base + "1"}
         good = {"urls": urls, "id": "abc_23", "isNsfw": False}
         nodes = [
-            good, dict(good, id="../"), dict(good, isNsfw=True), dict(good, isNsfw=None),
+            good,
+            dict(good, id="../"),
+            dict(good, isNsfw=True),
+            dict(good, isNsfw=None),
             dict(good, urls=dict(urls, size_600="https://example.org/")),
             dict(good, urls=dict(urls, size_2048=base + "1")),
         ]
