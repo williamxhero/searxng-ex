@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from searx.engines import chinaso
+from searx.exceptions import SearxEngineAPIException
 from searx.webutils import JSONEncoder
 
 
@@ -35,3 +36,37 @@ class ChinaSoTest(TestCase):
     def test_bad_stamp_keeps_article_without_an_instant(self):
         for stamp in (None, '', True, False, 0, -1, 1.23, 'yesterday', 1704067200000, '9' * 5000, []):
             self.assertIsNone(parse_stamp(stamp))
+
+    def test_empty_success(self):
+        for payload in ({}, {"data": []}):
+            resp = Mock()
+            resp.json.return_value = {"status": 0, "data": payload}
+            self.assertEqual(chinaso.response(resp), [])
+
+    def test_optional_snippet(self):
+        for fields in ({}, {"snippet": None}, {"snippet": "<b>Story</b>"}):
+            resp = Mock()
+            entry = {"title": "News", "url": "https://example.org", **fields}
+            resp.json.return_value = {"status": 0, "data": {"data": [entry]}}
+            (row,) = chinaso.response(resp)
+            self.assertEqual(row["content"], "Story" if fields.get("snippet") else "")
+
+    def test_errors_are_never_empty_success(self):
+        entry = {"title": "News", "url": "https://example.org"}
+        cases = [
+            {"status": status, "data": payload}
+            for status in (False, None, 1, "0", 0.0)
+            for payload in ({}, {"data": []}, {"data": [entry]})
+        ]
+        cases.extend(
+            {"status": 0, "data": payload} for payload in (None, [], "", {"error": True}, {"data": None}, {"data": {}})
+        )
+        cases.extend(
+            {"status": 0, "data": {"data": [entry, row]}}
+            for row in (None, {}, {"title": "News"}, dict(entry, title=" "), dict(entry, snippet=[]))
+        )
+        for data in [None, {}, {"data": {}}, {"data": {"data": []}}, *cases]:
+            with self.subTest(data=data), self.assertRaises(SearxEngineAPIException):
+                resp = Mock()
+                resp.json.return_value = data
+                chinaso.response(resp)
