@@ -1460,21 +1460,10 @@ engines:
     disabled: false
 
   - name: kozmonavt
-    engine: xpath
-    search_url: https://kozmonavt.su/s?q={query}
+    engine: kozmonavt
     shortcut: koz
     disabled: true
     inactive: true
-    results_xpath: //div[contains(@class, 'list')]/section
-    url_xpath: concat('https://', substring-after(.//a/@href, '?q='))
-    title_xpath: >-
-      .//div[@class='title'][normalize-space()]
-      | .//a[not(ancestor::section[1]//div[@class='title'][normalize-space()])]
-    content_xpath: .//div[contains(@class, 'snip')]
-    about:
-      website: https://kozmonavt.su
-      description: "Web site directory with its own index"
-      results: HTML
 
   - name: jisho
     engine: jisho
