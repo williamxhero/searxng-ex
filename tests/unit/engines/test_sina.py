@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Offline Sina news fixtures."""
+
 from datetime import datetime, timezone
 from unittest import TestCase
 from urllib.parse import parse_qs, urlsplit
@@ -22,8 +23,14 @@ class SinaTests(TestCase):
             self.assertEqual(args.get("time"), [value] if window else None)
 
     def test_dates_and_links(self):
-        row = dict(title="<font>新闻</font>", url="https://example.org/item", intro="<b>Text</b>",
-                   thumb="https://example.org/image.jpg", ctime=1798715516, time="2026-12-31 19:11:56")
+        row = dict(
+            title="<font>新闻</font>",
+            url="https://example.org/item",
+            intro="<b>Text</b>",
+            thumb="https://example.org/image.jpg",
+            ctime=1798715516,
+            time="2026-12-31 19:11:56",
+        )
 
         def parse(**changes):
             data = {"list": [None, dict(row, url="javascript:alert(1)"), dict(row, **changes)]}

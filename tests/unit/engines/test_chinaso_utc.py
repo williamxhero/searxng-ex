@@ -15,7 +15,7 @@ def parse_stamp(value):
     response = Mock()
     entry = dict(title='News', url='https://example.org/news', snippet='Story', timestamp=value)
     response.json.return_value = {'data': {'data': [entry]}}
-    row, = chinaso.response(response)
+    (row,) = chinaso.response(response)
     return json.loads(json.dumps(row, cls=JSONEncoder))['publishedDate']
 
 

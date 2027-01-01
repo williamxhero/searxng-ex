@@ -44,9 +44,9 @@ class GeneralTests(TestCase):
         url = urlsplit(params['url'])
         self.assertEqual((url.scheme, url.hostname), ('https', 'grokipedia.com'))
         self.assertEqual(parse_qs(url.query), {'query': ['天文 & AI'], 'offset': ['10'], 'limit': ['10']})
-        rows = grokipedia.response(SimpleNamespace(json=lambda: {
-            'results': [{'slug': 'Test', 'title': 'Test', 'snippet': 'sample'}]
-        }))
+        rows = grokipedia.response(
+            SimpleNamespace(json=lambda: {'results': [{'slug': 'Test', 'title': 'Test', 'snippet': 'sample'}]})
+        )
         self.assertEqual(rows[0].url, 'https://grokipedia.com/page/Test')
 
     def test_fynd_single_request(self):
@@ -54,7 +54,9 @@ class GeneralTests(TestCase):
             params = fynd.request('北京 & AI', {'pageno': 2, 'safesearch': level})
             url = urlsplit(params.pop('url'))
             self.assertEqual((url.scheme, url.netloc), ('https', 'fynd.bot'))
-            self.assertEqual(parse_qs(url.query), {'search': ['北京 & AI'], 'offset': ['10'], 'safe': [str(min(level, 1))]})
+            self.assertEqual(
+                parse_qs(url.query), {'search': ['北京 & AI'], 'offset': ['10'], 'safe': [str(min(level, 1))]}
+            )
             self.assertEqual(params, {'pageno': 2, 'safesearch': level})
         html = (
             '<div><div class="result-item"></div><div class="result-item">'
@@ -63,7 +65,9 @@ class GeneralTests(TestCase):
         )
         rows = fynd.response(SimpleNamespace(html=lambda: fromstring(html)))
         self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0].title, rows[0].content, rows[0].thumbnail), ('A title', 'Text', 'https://fynd.bot/preview'))
+        self.assertEqual(
+            (rows[0].title, rows[0].content, rows[0].thumbnail), ('A title', 'Text', 'https://fynd.bot/preview')
+        )
 
     def test_reloado_skips_unlinked_cards_and_keeps_rank_order(self):
         from pathlib import Path

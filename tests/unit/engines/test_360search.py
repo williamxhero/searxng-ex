@@ -19,8 +19,9 @@ class SingleSendTest(TestCase):
     def test_protected_query_has_no_cookie_preflight(self):
         token = CURRENT_DISPATCH.set(object())
         try:
-            with patch.object(engine, 'get_cookie', side_effect=AssertionError), patch.object(
-                engine, 'http_get', side_effect=AssertionError
+            with (
+                patch.object(engine, 'get_cookie', side_effect=AssertionError),
+                patch.object(engine, 'http_get', side_effect=AssertionError),
             ):
                 request = engine.request('人工智能 & AI', {'pageno': 1, 'time_range': 'day', 'headers': {}})
         finally:
@@ -45,8 +46,15 @@ class SingleSendTest(TestCase):
         self.assertEqual(engine.response(SimpleNamespace(text='')), [])
 
     def test_digit_prefix_exception_is_bound_to_one_domestic_engine(self):
-        row = dict(engine='360search', module='360search', aliases=['360search'], domestic=True,
-                   capability='online_one_send', source_digest='a' * 64, profile={'live_hold': False})
+        row = dict(
+            engine='360search',
+            module='360search',
+            aliases=['360search'],
+            domestic=True,
+            capability='online_one_send',
+            source_digest='a' * 64,
+            profile={'live_hold': False},
+        )
         self.assertEqual(validate_registry([row]), [row])
         for change in (dict(domestic=False), dict(module='360other'), dict(engine='other', aliases=['other'])):
             with self.assertRaises(ValueError):

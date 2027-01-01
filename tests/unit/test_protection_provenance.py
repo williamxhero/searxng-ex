@@ -61,13 +61,17 @@ class InstalledFileReadTest(TestCase):
     @skipUnless(hasattr(os, "O_PATH"), "requires descriptor walk")
     def test_unavailable_syscall_uses_safe_walk_without_following_links(self):
         for code in (errno.ENOSYS, errno.EPERM, errno.ENAMETOOLONG):
-            with self.subTest(code=code), patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(code, "blocked")):
+            with (
+                self.subTest(code=code),
+                patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(code, "blocked")),
+            ):
                 self.test_fresh_bytes_and_replaced_ancestor()
 
     @skipUnless(contract._OPEN_DIRECTORY, "requires Linux x86-64")
     def test_lookup_refusal_never_retries_an_unsafe_path(self):
-        with patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(errno.ELOOP, "link")), patch.object(
-            os, "open", side_effect=AssertionError
+        with (
+            patch.object(contract, "_OPEN_DIRECTORY", side_effect=OSError(errno.ELOOP, "link")),
+            patch.object(os, "open", side_effect=AssertionError),
         ):
             with self.assertRaises(ValueError):
                 _read_installed_file(Path("/a/b"))
@@ -80,7 +84,10 @@ class InstalledFileReadTest(TestCase):
             member = Path(directory).resolve() / "module"
             member.write_bytes(b"content")
             fd = os.open(member.parent, os.O_DIRECTORY | os.O_RDONLY)
-            with patch.object(contract, "_OPEN_DIRECTORY", return_value=fd), patch.object(io, "FileIO", side_effect=OSError):
+            with (
+                patch.object(contract, "_OPEN_DIRECTORY", return_value=fd),
+                patch.object(io, "FileIO", side_effect=OSError),
+            ):
                 with self.assertRaises(ValueError):
                     _read_installed_file(member)
             with self.assertRaises(OSError):
@@ -254,9 +261,10 @@ class DependencyProvenanceTest(TestCase):  # pylint: disable=too-many-public-met
 
     def test_warm_index_rechecks_archive_and_installed_bytes(self):
         manifest = self._manifest()
-        with patch.dict(contract._WHEEL_INDEX, clear=True), patch.object(
-            contract, "_wheel_payload", wraps=contract._wheel_payload
-        ) as unpack:
+        with (
+            patch.dict(contract._WHEEL_INDEX, clear=True),
+            patch.object(contract, "_wheel_payload", wraps=contract._wheel_payload) as unpack,
+        ):
             self._validate(manifest)
             self._validate(manifest)
             self.assertEqual(unpack.call_count, 1)
