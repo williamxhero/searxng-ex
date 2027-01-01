@@ -1304,6 +1304,26 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
             ).fetchall()
         self.assertEqual(rows, [('proxy_connect', 'ok', 1, 1), ('engine_http', 'ok', 0, 1)])
 
+    def test_serial_slow_responses_leave_time_for_second_send(self):
+        import sqlite3
+        from flask import Flask
+
+        search, root, _ = self.native_search_fixture()
+        self.tls_server.body_release.clear()
+        try:
+            with Flask('serial-timeout').test_request_context('/search'):
+                search.search()
+            self.assertEqual(self.tls_server.headers, 2)
+            with sqlite3.connect(root / 'ledger.sqlite') as db:
+                rows = db.execute(
+                    'SELECT engine,outcome,http_attempted,finished_mono FROM attempts ORDER BY attempt_id'
+                ).fetchall()
+            self.assertEqual([row[:3] for row in rows], [('bing', 'timeout', 1), ('quark', 'timeout', 1)])
+            self.assertLess(rows[0][3], search.start_time + 2.5)
+            self.assertLess(rows[1][3], search.start_time + 3.0)
+        finally:
+            self.tls_server.body_release.set()
+
     def test_native_search_two_engines_same_query_complete_nonempty(self):
         import sqlite3
         from flask import Flask

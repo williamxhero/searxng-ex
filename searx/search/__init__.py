@@ -223,6 +223,7 @@ class Search:
         from wag_protection import Refusal  # pylint: disable=import-outside-toplevel
 
         refs = []
+        ready = []
         for engineref, ref in self._protected_refs(store):
             refs.append(ref)
             if ref['reason'] is not None:
@@ -245,11 +246,25 @@ class Search:
             if params is None:
                 ref.update(status='skipped')
                 continue
+            ready.append((engineref, ref, processor, params))
+
+        for index, (engineref, ref, processor, params) in enumerate(ready):
+            if processor.suspended_status.is_suspended:
+                ref.update(reason='cooldown')
+                continue
             remaining = self.start_time + self.actual_timeout - default_timer()
             if remaining <= 0:
                 ref.update(reason='deadline_exceeded', deadline_exceeded=True)
                 continue
-            outcome, observer = self._run_protected_request(store, processor, params)
+            # Reserve time for later senders without consuming more than half
+            # of the remaining budget for a large roster.
+            # Use an absolute offset so earlier work never extends the search.
+            limit = min(self.actual_timeout, 3.0)
+            later = len(ready) - index - 1
+            if later:
+                available = max(0.0, self.start_time + limit - default_timer())
+                limit -= available * min(0.5, later * 0.25)
+            outcome, observer = self._run_protected_request(store, processor, params, limit)
             if observer is None:
                 ref.update(reason='cancelled')
                 continue
@@ -282,7 +297,7 @@ class Search:
                 self.result_container.add_unresponsive_engine(engineref.name, outcome.outcome)
         self._publish_protected_snapshot(store, refs)
 
-    def _run_protected_request(self, store, processor, params):
+    def _run_protected_request(self, store, processor, params, limit):
         """Own one observer/thread lifecycle without releasing its worker's lock."""
         from wag_protection import DispatchNotification, Refusal  # pylint: disable=import-outside-toplevel
 
@@ -306,7 +321,7 @@ class Search:
                             params,
                             store,
                             self.start_time,
-                            self.actual_timeout,
+                            limit,
                             observer=observer,
                         )
                     )
