@@ -111,8 +111,9 @@ class SourceRevisionTest(unittest.TestCase):
 
         baseline = (old["registry_digest"], old["config_digest"])
         target = (new["registry_digest"], new["config_digest"])
-        with patch.object(source_revision, "PHOTO_TARGET", baseline), patch.object(
-            source_revision, "CHINASO_PARSER_TARGET", target
+        with (
+            patch.object(source_revision, "PHOTO_TARGET", baseline),
+            patch.object(source_revision, "CHINASO_PARSER_TARGET", target),
         ):
             self.assertEqual(verify(old, new), (("chinaso news", "1" * 64, "2" * 64),))
             self.assertEqual(verify(new, old), (("chinaso news", "2" * 64, "1" * 64),))
