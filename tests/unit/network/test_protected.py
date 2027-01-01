@@ -84,6 +84,8 @@ class CountedServer(ThreadingHTTPServer):
         self.tunnel_port = None
         self.request_entered = threading.Event()
         self.drop_response = False
+        self.stall_body = False
+        self.partial_bodies = 0
         self.body_release = threading.Event()
         self.body_release.set()
 
@@ -103,6 +105,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.headers += 1
         self.server.request_entered.set()
+        if self.server.stall_body:
+            self.send_response_only(200)
+            self.send_header('Content-Length', '4096')
+            self.end_headers()
+            self.wfile.write(b'x')
+            self.wfile.flush()
+            self.server.partial_bodies += 1
+            self.server.body_release.wait(10)
+            self.close_connection = True
+            return
         if not self.server.body_release.wait(10) or self.server.drop_response:
             return
         host = self.headers.get('Host', '').split(':')[0]
@@ -1306,22 +1318,32 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         self.assertEqual(rows, [('proxy_connect', 'ok', 1, 1), ('engine_http', 'ok', 0, 1)])
 
     def test_serial_slow_responses_leave_time_for_second_send(self):
+        self._assert_serial_timeouts(stall_body=False)
+
+    def test_serial_partial_bodies_settle_before_search_deadline(self):
+        self._assert_serial_timeouts(stall_body=True)
+
+    def _assert_serial_timeouts(self, *, stall_body):
         import sqlite3
         from flask import Flask
 
         search, root, _ = self.native_search_fixture()
         # Both clients will have closed their sockets when the handlers resume.
-        self.tls_server.drop_response = True
+        self.tls_server.stall_body = stall_body
+        self.tls_server.drop_response = not stall_body
         self.tls_server.body_release.clear()
         try:
             with Flask('serial-timeout').test_request_context('/search'):
                 search.search()
             self.assertEqual(self.tls_server.headers, 2)
+            self.assertEqual(self.tls_server.partial_bodies, 2 if stall_body else 0)
             with sqlite3.connect(root / 'ledger.sqlite') as db:
                 rows = db.execute(
-                    'SELECT engine,outcome,http_attempted,finished_mono FROM attempts ORDER BY attempt_id'
+                    'SELECT engine,outcome,http_attempted,finished_mono,connection_attempted FROM attempts '
+                    'ORDER BY attempt_id'
                 ).fetchall()
             self.assertEqual([row[:3] for row in rows], [('bing', 'timeout', 1), ('quark', 'timeout', 1)])
+            self.assertEqual([row[4] for row in rows], [1, 1])
             self.assertLess(rows[0][3], search.start_time + 2.5)
             self.assertLess(rows[1][3], search.start_time + 3.0)
         finally:
