@@ -18,7 +18,7 @@ def parse_stamp(value):
     response = Mock()
     entry = {'title': 'News', 'url': 'https://example.org/news', 'snippet': 'Story', 'timestamp': value}
     response.json.return_value = {'data': {'data': [entry]}}
-    (row,) = chinaso.response(response)
+    row = chinaso.response(response)[0]
     return json.loads(json.dumps(row, cls=JSONEncoder))['publishedDate']
 
 
@@ -48,7 +48,9 @@ class ChinaSoTest(TestCase):
             resp = Mock()
             entry = {"title": "News", "url": "https://example.org", **fields}
             resp.json.return_value = {"status": 0, "data": {"data": [entry]}}
-            (row,) = chinaso.response(resp)
+            rows = chinaso.response(resp)
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
             self.assertEqual(row["content"], "Story" if fields.get("snippet") else "")
 
     def test_errors_are_never_empty_success(self):
