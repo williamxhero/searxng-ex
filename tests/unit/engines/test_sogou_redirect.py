@@ -14,7 +14,9 @@ from wag_protection import EngineFailure
 
 
 class TestSogouRedirect(unittest.IsolatedAsyncioTestCase):
-    def test_redirect_does_not_require_httpx_next_request(self):
+    """Cover challenge signals and the single-request policy."""
+
+    def test_challenge_locations(self):
         for location in (
             "http://www.sogou.com/antispider/verify",
             "https://www.sogou.com/ANTISPIDER",
@@ -25,13 +27,13 @@ class TestSogouRedirect(unittest.IsolatedAsyncioTestCase):
             with self.subTest(location=location), self.assertRaises(SearxEngineCaptchaException):
                 sogou.response(SimpleNamespace(status_code=302, headers={"location": location}))
 
-    def test_unrelated_redirect_is_neither_captcha_nor_empty(self):
+    def test_other_redirects(self):
         for location in ("", "/web?query=captcha", "//not-sogou.com/captcha", "https://[", "/captchainfo"):
             with self.subTest(location=location), self.assertRaises(SearxEngineResponseException) as ctx:
                 sogou.response(SimpleNamespace(status_code=302, headers={"location": location}))
             self.assertIs(type(ctx.exception), SearxEngineResponseException)
 
-    async def test_protected_request_never_follows_redirects(self):
+    async def test_single_request(self):
         for host, path, expected in (
             ("www.sogou.com", "/captcha", SearxEngineCaptchaException),
             ("www.sogou.com", "/web?query=captcha", EngineFailure),
@@ -42,6 +44,8 @@ class TestSogouRedirect(unittest.IsolatedAsyncioTestCase):
             client.request.return_value = httpx.Response(302, headers={"Location": path})
             network = SimpleNamespace(_get_client=AsyncMock(return_value=client))
             with patch("searx.network.protected._dispatch"), self.assertRaises(expected) as ctx:
+                # Exercise the transport boundary directly without a live request.
+                # pylint: disable-next=protected-access
                 await Network._call_protected_client(network, False, "GET", url, allow_redirects=True)
             client.request.assert_awaited_once_with("GET", url, follow_redirects=False)
             if expected is EngineFailure:

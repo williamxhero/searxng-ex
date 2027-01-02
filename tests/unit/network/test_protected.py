@@ -797,8 +797,12 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         from searx.network import protected
         from wag_protection import ProtectionError
 
-        settings = dict(startpagina_categ='web', categories=['general'])
-        entry = dict(engine='startpagina', module='startpagina', profile=dict(live_hold=False, settings=settings))
+        settings = {'startpagina_categ': 'web', 'categories': ['general']}
+        entry = {
+            'engine': 'startpagina',
+            'module': 'startpagina',
+            'profile': {'live_hold': False, 'settings': settings},
+        }
         engine = dict(settings, name='startpagina', engine='startpagina')
         store = SimpleNamespace(manifest={'registry': [entry]})
         with patch.object(protected, 'get_store', return_value=store):
@@ -816,16 +820,16 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         from searx.network import protected
         from wag_protection import ProtectionError
 
-        settings = dict(search_type='text', base_url=['https://yacy.searchlab.eu'], search_mode='global')
-        entry = dict(engine='yacy', module='yacy', profile=dict(live_hold=False, settings=settings))
+        settings = {'search_type': 'text', 'base_url': ['https://yacy.searchlab.eu'], 'search_mode': 'global'}
+        entry = {'engine': 'yacy', 'module': 'yacy', 'profile': {'live_hold': False, 'settings': settings}}
         engine = dict(settings, name='yacy', engine='yacy')
         store = SimpleNamespace(manifest={'registry': [entry]})
         with patch.object(protected, 'get_store', return_value=store):
             self.assertIs(protected.validate_engine_settings(engine), entry)
             for change in (
-                dict(base_url=['https://example.org']),
-                dict(search_mode='local'),
-                dict(search_type='image'),
+                {'base_url': ['https://example.org']},
+                {'search_mode': 'local'},
+                {'search_type': 'image'},
             ):
                 changed = dict(engine, **change)
                 self.assertNotEqual(
