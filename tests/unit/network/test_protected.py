@@ -822,7 +822,11 @@ class ProtectedTransportTest(unittest.TestCase):  # pylint: disable=too-many-pub
         store = SimpleNamespace(manifest={'registry': [entry]})
         with patch.object(protected, 'get_store', return_value=store):
             self.assertIs(protected.validate_engine_settings(engine), entry)
-            for change in (dict(base_url=['https://example.org']), dict(search_mode='local'), dict(search_type='image')):
+            for change in (
+                dict(base_url=['https://example.org']),
+                dict(search_mode='local'),
+                dict(search_type='image'),
+            ):
                 changed = dict(engine, **change)
                 self.assertNotEqual(
                     protected.resolved_config_digest([engine], {}), protected.resolved_config_digest([changed], {})

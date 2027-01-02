@@ -175,8 +175,10 @@ class SourceRevisionTest(unittest.TestCase):
     def test_yacy_only_extends_the_parser_registry(self):
         target = source_revision.YACY_TARGET
         reviewed = source_revision.REVIEWED_ADDITIONS
-        self.assertEqual({pair: names for pair, names in reviewed.items() if target in pair},
-                         {(source_revision.CHINASO_PARSER_TARGET, target): ("yacy",)})
+        self.assertEqual(
+            {pair: names for pair, names in reviewed.items() if target in pair},
+            {(source_revision.CHINASO_PARSER_TARGET, target): ("yacy",)},
+        )
 
     def test_kozmonavt_extends_only_the_sina_registry(self):
         target = source_revision.KOZMONAVT_TARGET
